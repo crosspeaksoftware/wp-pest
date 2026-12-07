@@ -23,6 +23,11 @@ WordPress fixture through Composer and needs network access. The integration sui
 checks database rollback through the SQLite adapter, request-state restoration,
 cleanup callbacks, and dependency basenames/URLs with a symlinked plugin.
 
+Run the same suite against MySQL or MariaDB by selecting the driver through the
+environment, for example
+`WP_PEST_DB_DRIVER=mysql WP_PEST_DB_HOST=127.0.0.1 WP_PEST_DB_NAME=wp_pest_integration WP_PEST_DB_USER=root composer test:integration`.
+Tests that depend on SQLite itself skip with a reason.
+
 To check plugins that branch on `is_admin()` during bootstrap, run the integration
 suite a second time with `WP_PEST_INTEGRATION_CONTEXT=admin composer test:integration`.
 The fixture plugin records its context at load time so the suite verifies both

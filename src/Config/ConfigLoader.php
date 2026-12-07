@@ -34,10 +34,20 @@ final class ConfigLoader
                 'activate' => true,
             ],
             'database' => [
+                'driver' => 'sqlite',
                 'transactions' => true,
                 'sqlite' => [
                     'journal_mode' => 'MEMORY',
                     'synchronous' => 'OFF',
+                ],
+                'mysql' => [
+                    'host' => '127.0.0.1',
+                    'name' => 'wp_pest',
+                    'user' => 'root',
+                    'password' => '',
+                    'prefix' => 'wp_',
+                    'charset' => 'utf8mb4',
+                    'collate' => '',
                 ],
             ],
             'sandbox' => [
@@ -142,6 +152,12 @@ final class ConfigLoader
         $this->setFromEnv($config, 'site.url', 'WP_PEST_URL');
         $this->setFromEnv($config, 'plugin.path', 'WP_PEST_PLUGIN_PATH');
         $this->setFromEnv($config, 'wordpress.version', 'WP_PEST_WORDPRESS_VERSION');
+        $this->setFromEnv($config, 'database.driver', 'WP_PEST_DB_DRIVER');
+        $this->setFromEnv($config, 'database.mysql.host', 'WP_PEST_DB_HOST');
+        $this->setFromEnv($config, 'database.mysql.name', 'WP_PEST_DB_NAME');
+        $this->setFromEnv($config, 'database.mysql.user', 'WP_PEST_DB_USER');
+        $this->setFromEnv($config, 'database.mysql.password', 'WP_PEST_DB_PASSWORD');
+        $this->setFromEnv($config, 'database.mysql.prefix', 'WP_PEST_DB_PREFIX');
 
         $tests = getenv('WP_PEST_TESTS');
         if (is_string($tests) && $tests !== '') {
@@ -284,6 +300,30 @@ final class ConfigLoader
 
         if (! is_bool($config['database']['transactions'] ?? null)) {
             $errors[] = 'database.transactions must be a boolean.';
+        }
+
+        $driver = $config['database']['driver'] ?? null;
+        if (! is_string($driver) || ! in_array(strtolower($driver), ['sqlite', 'mysql'], true)) {
+            $errors[] = 'database.driver must be sqlite or mysql.';
+        }
+
+        $mysql = $config['database']['mysql'] ?? null;
+        if (! is_array($mysql)) {
+            $errors[] = 'database.mysql must be an array.';
+        } else {
+            foreach (['host', 'name', 'user', 'password', 'prefix', 'charset', 'collate'] as $key) {
+                if (! is_string($mysql[$key] ?? null)) {
+                    $errors[] = "database.mysql.{$key} must be a string.";
+                }
+            }
+            foreach (['host', 'name', 'user', 'charset'] as $key) {
+                if (($mysql[$key] ?? null) === '') {
+                    $errors[] = "database.mysql.{$key} must not be empty.";
+                }
+            }
+            if (is_string($mysql['prefix'] ?? null) && preg_match('/^[A-Za-z0-9_]+$/', $mysql['prefix']) !== 1) {
+                $errors[] = 'database.mysql.prefix may only contain letters, numbers, and underscores.';
+            }
         }
 
         $journalMode = $config['database']['sqlite']['journal_mode'] ?? null;

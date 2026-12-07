@@ -68,6 +68,29 @@ final class Config
         return (bool) $this->get('database.transactions', true);
     }
 
+    public function databaseDriver(): string
+    {
+        return strtolower((string) $this->get('database.driver', 'sqlite'));
+    }
+
+    /**
+     * Connection settings for the mysql driver (MySQL or MariaDB).
+     *
+     * @return array{host: string, name: string, user: string, password: string, prefix: string, charset: string, collate: string}
+     */
+    public function mysqlDatabase(): array
+    {
+        return [
+            'host' => (string) $this->get('database.mysql.host', '127.0.0.1'),
+            'name' => (string) $this->get('database.mysql.name', 'wp_pest'),
+            'user' => (string) $this->get('database.mysql.user', 'root'),
+            'password' => (string) $this->get('database.mysql.password', ''),
+            'prefix' => (string) $this->get('database.mysql.prefix', 'wp_'),
+            'charset' => (string) $this->get('database.mysql.charset', 'utf8mb4'),
+            'collate' => (string) $this->get('database.mysql.collate', ''),
+        ];
+    }
+
     public function sqliteJournalMode(): string
     {
         return strtoupper((string) $this->get('database.sqlite.journal_mode', 'MEMORY'));

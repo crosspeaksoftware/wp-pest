@@ -16,7 +16,18 @@ final class PluginFixture
         private readonly Config $config,
         private readonly string $workingDirectory,
         private readonly ProcessRunner $process = new Process,
+        private readonly ?string $databaseDriver = null,
     ) {}
+
+    public function databaseDriver(): string
+    {
+        return $this->databaseDriver ?? $this->config->databaseDriver();
+    }
+
+    private function usesMysql(): bool
+    {
+        return $this->databaseDriver() === 'mysql';
+    }
 
     public function path(): string
     {
@@ -36,7 +47,11 @@ final class PluginFixture
         $project = realpath($this->workingDirectory) ?: $this->workingDirectory;
         $root = sys_get_temp_dir().DIRECTORY_SEPARATOR.'wp-pest-'.hash('sha256', $project);
 
-        return $root.DIRECTORY_SEPARATOR.'fixtures'.DIRECTORY_SEPARATOR.$name;
+        // MySQL fixtures keep their files apart from the SQLite fixture so neither
+        // driver's configuration or drop-in leaks into the other.
+        $suffix = $this->usesMysql() ? '--mysql' : '';
+
+        return $root.DIRECTORY_SEPARATOR.'fixtures'.DIRECTORY_SEPARATOR.$name.$suffix;
     }
 
     public function ensure(): string
@@ -59,6 +74,9 @@ final class PluginFixture
             'wpackagist-plugin/sqlite-database-integration' => '^2.2',
             'wpackagist-theme/twentytwentyfive' => '*',
         ];
+        if ($this->usesMysql()) {
+            unset($requirements['wpackagist-plugin/sqlite-database-integration']);
+        }
         $installerPaths = [
             'wordpress/wp-content/themes/{$name}/' => ['type:wordpress-theme'],
         ];
@@ -115,7 +133,7 @@ final class PluginFixture
         $exitCode = 0;
         if ($composerChanged && is_file($path.DIRECTORY_SEPARATOR.'composer.lock')) {
             $exitCode = $this->process->run(['composer', 'update', '--no-interaction'], $path, true);
-        } elseif (! is_file($wordpressPath.DIRECTORY_SEPARATOR.'wp-load.php') || ! is_file($sqlitePath)) {
+        } elseif (! is_file($wordpressPath.DIRECTORY_SEPARATOR.'wp-load.php') || (! $this->usesMysql() && ! is_file($sqlitePath))) {
             $exitCode = $this->process->run(['composer', 'install'], $path, true);
         }
 
@@ -152,6 +170,12 @@ final class PluginFixture
     private function configureWordPress(string $wordpressPath): void
     {
         file_put_contents($wordpressPath.'/wp-pest-constants.php', "<?php\n".Constants::code($this->config->wordpressConstants())."\n");
+
+        if ($this->usesMysql()) {
+            $this->configureMysqlWordPress($wordpressPath);
+
+            return;
+        }
         $contentPath = $wordpressPath.DIRECTORY_SEPARATOR.'wp-content';
         $sqlitePath = $contentPath.DIRECTORY_SEPARATOR.'plugins'.DIRECTORY_SEPARATOR.'sqlite-database-integration';
         $dropIn = $contentPath.DIRECTORY_SEPARATOR.'db.php';
@@ -250,6 +274,181 @@ PHP;
     }
 
     /**
+     * Write a wp-config.php that connects to the configured MySQL/MariaDB server.
+     * It is regenerated on every run so connection overrides (such as CI
+     * environment variables) always apply.
+     */
+    private function configureMysqlWordPress(string $wordpressPath): void
+    {
+        $database = $this->config->mysqlDatabase();
+        $config = $wordpressPath.DIRECTORY_SEPARATOR.'wp-config.php';
+        if (is_link($config) || (file_exists($config) && filetype($config) !== 'file')) {
+            throw new ValidationException(["The WordPress fixture configuration is not a regular file: {$config}."]);
+        }
+
+        $define = static fn (string $name, string $value): string => "define('{$name}', ".var_export($value, true).');';
+        $lines = [
+            '<?php',
+            '',
+            $define('DB_NAME', $database['name']),
+            $define('DB_USER', $database['user']),
+            $define('DB_PASSWORD', $database['password']),
+            $define('DB_HOST', $database['host']),
+            $define('DB_CHARSET', $database['charset']),
+            $define('DB_COLLATE', $database['collate']),
+            "define('WP_HOME', 'http://wp-pest.test');",
+            "define('WP_SITEURL', 'http://wp-pest.test');",
+            "define('WP_DEFAULT_THEME', 'twentytwentyfive');",
+            "define('WP_DEBUG', true);",
+            "define('WP_INSTALLING', getenv('WP_PEST_INSTALLING') === '1');",
+            '',
+            '$table_prefix = '.var_export($database['prefix'], true).';',
+            '',
+            "if (! defined('ABSPATH')) {",
+            "    define('ABSPATH', __DIR__.DIRECTORY_SEPARATOR);",
+            '}',
+            '',
+            "require __DIR__.'/wp-pest-constants.php';",
+            "require_once ABSPATH.'wp-settings.php';",
+        ];
+
+        file_put_contents($config, implode(PHP_EOL, $lines).PHP_EOL);
+        chmod($config, 0600);
+    }
+
+    /**
+     * Write a dependency-free helper that checks or resets the MySQL database.
+     *
+     * `php database.php check` creates the database when it is missing and exits
+     * 0 when WordPress is installed in it, 3 when it is not, and 1 on connection
+     * errors. `php database.php reset` drops every table using the table prefix.
+     */
+    private function mysqlDatabaseScript(string $fixturePath): string
+    {
+        $script = $fixturePath.DIRECTORY_SEPARATOR.'database.php';
+        $contents = <<<'PHP'
+<?php
+
+$database = WP_PEST_DATABASE_SETTINGS;
+$action = $argv[1] ?? 'check';
+
+if (! extension_loaded('mysqli')) {
+    fwrite(STDERR, "wp-pest: the mysqli extension is required for the mysql database driver.\n");
+    exit(1);
+}
+
+// Accept the same DB_HOST forms as WordPress: host, host:port, host:/socket.
+$host = $database['host'];
+$port = null;
+$socket = null;
+if (preg_match('/^(.*?):(\/.+)$/', $host, $matches) === 1) {
+    [$host, $socket] = [$matches[1] !== '' ? $matches[1] : 'localhost', $matches[2]];
+} elseif (preg_match('/^(.*):(\d+)$/', $host, $matches) === 1) {
+    [$host, $port] = [$matches[1], (int) $matches[2]];
+}
+
+mysqli_report(MYSQLI_REPORT_OFF);
+$connection = mysqli_init();
+if (! @$connection->real_connect($host, $database['user'], $database['password'], null, $port, $socket)) {
+    fwrite(STDERR, "wp-pest: could not connect to MySQL at {$database['host']} as {$database['user']}: ".mysqli_connect_error()."\n");
+    exit(1);
+}
+
+if (! @$connection->select_db($database['name'])) {
+    $name = '`'.str_replace('`', '``', $database['name']).'`';
+    $connection->query("CREATE DATABASE IF NOT EXISTS {$name} CHARACTER SET ".$connection->real_escape_string($database['charset']));
+    if (! @$connection->select_db($database['name'])) {
+        fwrite(STDERR, "wp-pest: database {$database['name']} does not exist and could not be created: {$connection->error}\n");
+        exit(1);
+    }
+}
+
+$tables = [];
+$result = $connection->query('SHOW TABLES');
+while ($result && ($row = $result->fetch_row())) {
+    if (str_starts_with($row[0], $database['prefix'])) {
+        $tables[] = $row[0];
+    }
+}
+
+if ($action === 'reset') {
+    $connection->query('SET FOREIGN_KEY_CHECKS = 0');
+    foreach ($tables as $table) {
+        if (! $connection->query('DROP TABLE `'.str_replace('`', '``', $table).'`')) {
+            fwrite(STDERR, "wp-pest: could not drop {$table}: {$connection->error}\n");
+            exit(1);
+        }
+    }
+
+    exit(0);
+}
+
+exit(in_array($database['prefix'].'options', $tables, true) ? 0 : 3);
+PHP;
+
+        $contents = str_replace('WP_PEST_DATABASE_SETTINGS', var_export($this->config->mysqlDatabase(), true), $contents);
+        file_put_contents($script, $contents.PHP_EOL);
+        chmod($script, 0600);
+
+        return $script;
+    }
+
+    /**
+     * @return bool Whether WordPress is installed in the fixture's database.
+     */
+    private function databaseInstalled(string $fixturePath, string $wordpressPath): bool
+    {
+        if (! $this->usesMysql()) {
+            return is_file($this->sqliteDatabase($wordpressPath));
+        }
+
+        $exitCode = $this->process->run([PHP_BINARY, $this->mysqlDatabaseScript($fixturePath), 'check'], $fixturePath, true);
+        if ($exitCode !== 0 && $exitCode !== 3) {
+            throw new ValidationException(['Could not connect to the MySQL database configured in database.mysql.']);
+        }
+
+        return $exitCode === 0;
+    }
+
+    private function resetDatabase(string $fixturePath, string $wordpressPath): void
+    {
+        if ($this->usesMysql()) {
+            if ($this->process->run([PHP_BINARY, $this->mysqlDatabaseScript($fixturePath), 'reset'], $fixturePath, true) !== 0) {
+                throw new ValidationException(['Could not reset the MySQL database configured in database.mysql.']);
+            }
+
+            return;
+        }
+
+        $database = $this->sqliteDatabase($wordpressPath);
+        foreach ([$database, $database.'-journal', $database.'-wal', $database.'-shm'] as $file) {
+            if (is_file($file)) {
+                unlink($file);
+            }
+        }
+    }
+
+    private function sqliteDatabase(string $wordpressPath): string
+    {
+        return $wordpressPath.DIRECTORY_SEPARATOR.'.wp-pest'.DIRECTORY_SEPARATOR.'wordpress.sqlite';
+    }
+
+    /**
+     * Identify the database the fixture is installed into, so pointing the
+     * fixture at another server, database, or prefix reinstalls WordPress.
+     */
+    private function databaseIdentity(): string
+    {
+        if (! $this->usesMysql()) {
+            return 'sqlite';
+        }
+
+        $database = $this->config->mysqlDatabase();
+
+        return 'mysql:'.$database['host'].'/'.$database['name'].'/'.$database['prefix'];
+    }
+
+    /**
      * Make local plugins available inside WordPress and return their plugin files in load order.
      *
      * @return list<string>
@@ -258,6 +457,11 @@ PHP;
     {
         $pluginsPath = $wordpressPath.DIRECTORY_SEPARATOR.'wp-content'.DIRECTORY_SEPARATOR.'plugins';
         $pluginFiles = [];
+        // Composer only creates this directory when it installs a plugin, which a
+        // MySQL fixture without dependencies never does.
+        if (! is_dir($pluginsPath)) {
+            mkdir($pluginsPath, 0775, true);
+        }
 
         foreach ($this->config->dependencyPlugins() as $dependency) {
             $directory = $pluginsPath.DIRECTORY_SEPARATOR.$dependency->slug();
@@ -332,6 +536,7 @@ PHP;
             'constants' => $this->config->wordpressConstants(),
             'composer' => $composerHash,
             'composer_lock' => is_file($lockFile) ? hash_file('sha256', $lockFile) : null,
+            'database' => $this->databaseIdentity(),
         ], JSON_THROW_ON_ERROR));
         $state = hash('sha256', json_encode([
             'installation' => $installationState,
@@ -339,9 +544,9 @@ PHP;
         ], JSON_THROW_ON_ERROR));
         $stateFile = $fixturePath.DIRECTORY_SEPARATOR.'.prepared';
         $installationStateFile = $fixturePath.DIRECTORY_SEPARATOR.'.prepared-plugins';
-        $database = $wordpressPath.DIRECTORY_SEPARATOR.'.wp-pest'.DIRECTORY_SEPARATOR.'wordpress.sqlite';
+        $installed = $this->databaseInstalled($fixturePath, $wordpressPath);
 
-        if (is_file($database)
+        if ($installed
             && is_file($stateFile)
             && trim((string) file_get_contents($stateFile)) === $state
             && is_file($installationStateFile)
@@ -349,15 +554,11 @@ PHP;
             return;
         }
 
-        if (is_file($database) && (! is_file($installationStateFile)
+        if ($installed && (! is_file($installationStateFile)
             || trim((string) file_get_contents($installationStateFile)) !== $installationState)) {
             // Activation hooks must run against a clean database when a plugin
             // source changes, even if its plugin filename is unchanged.
-            foreach ([$database, $database.'-journal', $database.'-wal', $database.'-shm'] as $file) {
-                if (is_file($file)) {
-                    unlink($file);
-                }
-            }
+            $this->resetDatabase($fixturePath, $wordpressPath);
         }
 
         $script = $fixturePath.DIRECTORY_SEPARATOR.'prepare.php';

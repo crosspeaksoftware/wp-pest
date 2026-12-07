@@ -181,3 +181,76 @@ it('validates shared constants without allowing overrides of fixture infrastruct
         expect(fn () => (new ConfigLoader)->load($this->workspace))->toThrow(ValidationException::class, 'wordpress.constants');
     }
 });
+
+it('defaults to the sqlite database driver', function (): void {
+    $config = (new ConfigLoader)->load($this->workspace);
+
+    expect($config->databaseDriver())->toBe('sqlite')
+        ->and($config->mysqlDatabase())->toBe([
+            'host' => '127.0.0.1',
+            'name' => 'wp_pest',
+            'user' => 'root',
+            'password' => '',
+            'prefix' => 'wp_',
+            'charset' => 'utf8mb4',
+            'collate' => '',
+        ]);
+});
+
+it('loads mysql database settings and lets the environment override them', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', <<<'PHP'
+<?php
+
+return [
+    'database' => [
+        'driver' => 'mysql',
+        'mysql' => ['host' => 'db.local', 'name' => 'from_config', 'prefix' => 'cfg_'],
+    ],
+];
+PHP);
+
+    $config = (new ConfigLoader)->load($this->workspace);
+    expect($config->databaseDriver())->toBe('mysql')
+        ->and($config->mysqlDatabase())->toMatchArray(['host' => 'db.local', 'name' => 'from_config', 'user' => 'root', 'prefix' => 'cfg_']);
+
+    $environment = [
+        'WP_PEST_DB_DRIVER' => 'sqlite',
+        'WP_PEST_DB_HOST' => 'mariadb:3306',
+        'WP_PEST_DB_NAME' => 'wordpress',
+        'WP_PEST_DB_USER' => 'wordpress',
+        'WP_PEST_DB_PASSWORD' => 'secret',
+        'WP_PEST_DB_PREFIX' => 'ci_',
+    ];
+    foreach ($environment as $name => $value) {
+        putenv("{$name}={$value}");
+    }
+
+    try {
+        $config = (new ConfigLoader)->load($this->workspace);
+
+        expect($config->databaseDriver())->toBe('sqlite')
+            ->and($config->mysqlDatabase())->toMatchArray([
+                'host' => 'mariadb:3306',
+                'name' => 'wordpress',
+                'user' => 'wordpress',
+                'password' => 'secret',
+                'prefix' => 'ci_',
+            ]);
+    } finally {
+        foreach (array_keys($environment) as $name) {
+            putenv($name);
+        }
+    }
+});
+
+it('validates the database driver and mysql settings', function (): void {
+    foreach ([
+        [['driver' => 'postgres'], 'database.driver'],
+        [['mysql' => ['prefix' => 'wp-']], 'database.mysql.prefix'],
+        [['mysql' => ['name' => '']], 'database.mysql.name'],
+        [['mysql' => ['password' => 123]], 'database.mysql.password'],
+    ] as [$database, $message]) {
+        file_put_contents($this->workspace.'/tests/wp-pest.php', '<?php return '.var_export(['database' => $database], true).';');
+        expect(fn () => (new ConfigLoader)->load($this->workspace))->toThrow(ValidationException::class, $message);
+    }
+});
