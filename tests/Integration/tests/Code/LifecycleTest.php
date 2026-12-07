@@ -35,6 +35,10 @@ it('restores database and request state before the next test', function (array $
 })->depends('it can write through the WordPress SQLite adapter inside an isolated test');
 
 it('keeps dependency basenames and URLs outside the plugin under test', function () {
+    if (wp_pest()->environment('code')->database !== 'sqlite') {
+        $this->markTestSkipped('Uses the SQLite integration plugin, which only SQLite fixtures install, as the sample dependency.');
+    }
+
     $dependency = WP_PLUGIN_DIR.'/sqlite-database-integration/load.php';
     expect(is_file($dependency))->toBeTrue()
         ->and(plugin_basename($dependency))->toBe('sqlite-database-integration/load.php')

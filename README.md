@@ -178,6 +178,54 @@ cleanup callback fails. It also flushes the object cache and restores request
 variables, hooks and action counts, the current user and screen, query globals,
 admin menu globals, and script/style registries to their pre-test state.
 
+### MySQL / MariaDB
+
+Code fixtures use SQLite by default. Set `database.driver` to `mysql` to install
+the fixture into a MySQL or MariaDB server instead, for example a CI database
+service. wp-pest still downloads WordPress and dependencies, writes the fixture's
+`wp-config.php`, installs WordPress, and activates plugins; only the database changes.
+
+```php
+'database' => [
+    'driver' => 'mysql', // Default: 'sqlite'.
+    'mysql' => [
+        'host' => '127.0.0.1',   // Also host:port or host:/path/to/socket.
+        'name' => 'wp_pest',     // Created when missing and the user may create it.
+        'user' => 'root',
+        'password' => '',
+        'prefix' => 'wp_',
+        'charset' => 'utf8mb4',
+        'collate' => '',
+    ],
+],
+```
+
+Every value can be overridden with an environment variable, so a project can keep
+SQLite locally and switch to a database service only in CI:
+
+```yaml
+services:
+  - mariadb:latest
+variables:
+  MYSQL_DATABASE: wordpress
+  MYSQL_USER: wordpress
+  MYSQL_PASSWORD: secret
+  MYSQL_ROOT_PASSWORD: secret
+  WP_PEST_DB_DRIVER: mysql
+  WP_PEST_DB_HOST: mariadb
+  WP_PEST_DB_NAME: wordpress
+  WP_PEST_DB_USER: wordpress
+  WP_PEST_DB_PASSWORD: secret
+```
+
+Use a dedicated database: wp-pest drops every table with the configured prefix
+when the plugin under test, its dependencies, constants, or the target database
+change, then reinstalls WordPress. Tests run inside transactions as with SQLite, and
+`wp_pest()->environment()->database` reports `mysql` or `mariadb`. MySQL fixtures are
+cached in their own `<matrix>--mysql` directory, separate from the SQLite fixture.
+The `mysqli` PHP extension is required. Local browser sandboxes keep using SQLite;
+Docker browser sandboxes use `matrix.browser.database`.
+
 Disable database rollback with `database.transactions` when a test intentionally
 commits or manages its own database lifecycle. Request-state restoration and cache
 flushing still run. MySQL DDL and explicit commits can escape a transaction;
@@ -642,4 +690,5 @@ verify any plugin-specific service or feature initialization.
 - `WP_PEST_PLUGIN_PATH`
 - `WP_PEST_WORDPRESS_VERSION`
 - `WP_PEST_MATRIX`
+- `WP_PEST_DB_DRIVER`, `WP_PEST_DB_HOST`, `WP_PEST_DB_NAME`, `WP_PEST_DB_USER`, `WP_PEST_DB_PASSWORD`, `WP_PEST_DB_PREFIX`
 - `WP_PEST_BROWSER_HOST` (host used to reach a plugin browser sandbox; defaults to `127.0.0.1`)

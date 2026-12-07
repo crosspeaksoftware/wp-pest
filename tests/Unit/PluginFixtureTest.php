@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use CrossPeak\WpPest\Config\ConfigLoader;
+use CrossPeak\WpPest\Config\ValidationException;
 use CrossPeak\WpPest\Sandbox\PluginFixture;
 use CrossPeak\WpPest\Support\ProcessRunner;
 
@@ -185,6 +186,127 @@ it('prepares a clean database when the plugin source changes at the same plugin 
     expect($process->commands)->toHaveCount(15)
         ->and($database)->not->toBeFile();
 });
+
+it('configures plugin code fixtures for a mysql database', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', <<<'PHP'
+<?php
+
+return [
+    'target' => 'plugin',
+    'tests' => ['code'],
+    'database' => [
+        'driver' => 'mysql',
+        'mysql' => [
+            'host' => 'mariadb:3306',
+            'name' => 'wordpress',
+            'user' => 'wordpress',
+            'password' => "it's secret",
+            'prefix' => 'ci_',
+        ],
+    ],
+];
+PHP);
+    file_put_contents($this->workspace.'/plugin.php', "<?php\n/* Plugin Name: Under Test */");
+
+    $config = (new ConfigLoader)->load($this->workspace);
+    $sqliteFixture = (new PluginFixture($config, $this->workspace, databaseDriver: 'sqlite'))->path();
+    $fixturePath = (new PluginFixture($config, $this->workspace))->path();
+    $wordpressPath = $fixturePath.'/wordpress';
+    mkdir($wordpressPath.'/wp-content/plugins', 0775, true);
+    file_put_contents($wordpressPath.'/wp-load.php', '<?php');
+
+    // The database starts empty: the check reports "not installed".
+    $process = new FixtureScriptedProcess(['check' => 3]);
+    (new PluginFixture($config, $this->workspace, $process))->ensure();
+    $composer = json_decode((string) file_get_contents($fixturePath.'/composer.json'), true, flags: JSON_THROW_ON_ERROR);
+    $wpConfig = (string) file_get_contents($wordpressPath.'/wp-config.php');
+
+    expect($fixturePath)->toEndWith('--mysql')
+        ->and($fixturePath)->not->toBe($sqliteFixture)
+        ->and($composer['require'])->not->toHaveKey('wpackagist-plugin/sqlite-database-integration')
+        ->and($wordpressPath.'/wp-content/db.php')->not->toBeFile()
+        ->and($wpConfig)->toContain(
+            "define('DB_NAME', 'wordpress');",
+            "define('DB_USER', 'wordpress');",
+            "define('DB_PASSWORD', 'it\\'s secret');",
+            "define('DB_HOST', 'mariadb:3306');",
+            "define('DB_CHARSET', 'utf8mb4');",
+            "\$table_prefix = 'ci_';",
+            "define('WP_INSTALLING', getenv('WP_PEST_INSTALLING') === '1');",
+        )
+        ->and($wpConfig)->not->toContain('DB_FILE', 'SQLITE_JOURNAL_MODE')
+        ->and(file_get_contents($fixturePath.'/database.php'))->toContain("'host' => 'mariadb:3306'", "'prefix' => 'ci_'")
+        ->and($process->commands)->toBe([
+            [PHP_BINARY, $fixturePath.'/database.php', 'check'],
+            [PHP_BINARY, $fixturePath.'/prepare.php'],
+            [PHP_BINARY, $fixturePath.'/finalize.php'],
+            [PHP_BINARY, $fixturePath.'/configure.php'],
+        ]);
+
+    // Installed and unchanged: only the check runs.
+    $process = new FixtureScriptedProcess;
+    (new PluginFixture((new ConfigLoader)->load($this->workspace), $this->workspace, $process))->ensure();
+    expect($process->commands)->toBe([[PHP_BINARY, $fixturePath.'/database.php', 'check']]);
+
+    // A changed plugin source resets the installed database before preparing it again.
+    file_put_contents($this->workspace.'/plugin.php', "<?php\n/* Plugin Name: Under Test */\n// Changed.");
+    $process = new FixtureScriptedProcess;
+    (new PluginFixture((new ConfigLoader)->load($this->workspace), $this->workspace, $process))->ensure();
+    expect(array_slice($process->commands, 0, 3))->toBe([
+        [PHP_BINARY, $fixturePath.'/database.php', 'check'],
+        [PHP_BINARY, $fixturePath.'/database.php', 'reset'],
+        [PHP_BINARY, $fixturePath.'/prepare.php'],
+    ]);
+
+    // Pointing at another database reinstalls too.
+    putenv('WP_PEST_DB_NAME=other');
+    try {
+        $process = new FixtureScriptedProcess;
+        (new PluginFixture((new ConfigLoader)->load($this->workspace), $this->workspace, $process))->ensure();
+    } finally {
+        putenv('WP_PEST_DB_NAME');
+    }
+    expect($process->commands[1])->toBe([PHP_BINARY, $fixturePath.'/database.php', 'reset'])
+        ->and(file_get_contents($wordpressPath.'/wp-config.php'))->toContain("define('DB_NAME', 'other');");
+});
+
+it('reports mysql connection failures', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['target' => 'plugin', 'tests' => ['code'], 'database' => ['driver' => 'mysql']];");
+    file_put_contents($this->workspace.'/plugin.php', "<?php\n/* Plugin Name: Under Test */");
+    $config = (new ConfigLoader)->load($this->workspace);
+    $wordpressPath = (new PluginFixture($config, $this->workspace))->path().'/wordpress';
+    mkdir($wordpressPath, 0775, true);
+    file_put_contents($wordpressPath.'/wp-load.php', '<?php');
+
+    // Without dependencies Composer never creates wp-content/plugins; the fixture must.
+    (new PluginFixture($config, $this->workspace, new FixtureScriptedProcess))->ensure();
+    expect(is_link($wordpressPath.'/wp-content/plugins/plugin-under-test'))->toBeTrue();
+
+    expect(fn () => (new PluginFixture($config, $this->workspace, new FixtureScriptedProcess(['check' => 1])))->ensure())
+        ->toThrow(ValidationException::class, 'Could not connect to the MySQL database');
+});
+
+final class FixtureScriptedProcess implements ProcessRunner
+{
+    /** @var list<list<string>> */
+    public array $commands = [];
+
+    /** @param array<string, int> $exitCodes Exit code by database.php action. */
+    public function __construct(private readonly array $exitCodes = []) {}
+
+    public function run(array $command, ?string $cwd = null, bool $passthru = false): int
+    {
+        $this->commands[] = $command;
+        $action = str_ends_with($command[1] ?? '', '/database.php') ? ($command[2] ?? '') : '';
+
+        return $this->exitCodes[$action] ?? 0;
+    }
+
+    public function capture(array $command, ?string $cwd = null): string
+    {
+        return '';
+    }
+}
 
 final class FixtureRecordingProcess implements ProcessRunner
 {

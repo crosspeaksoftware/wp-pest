@@ -54,7 +54,7 @@ final class LocalSandboxManager
     public function start(string $name, bool $fresh = false): int
     {
         $entry = $this->entry($name);
-        $fixture = (new PluginFixture($this->config, $this->workingDirectory))->ensure();
+        $fixture = (new PluginFixture($this->config, $this->workingDirectory, databaseDriver: 'sqlite'))->ensure();
         $wordpress = $this->runtimeWordpress($name, $fixture.DIRECTORY_SEPARATOR.'wordpress');
         $this->wordpressPaths[$name] = $wordpress;
         $this->configureRuntime($name, $entry, $wordpress, $fresh);
@@ -184,7 +184,7 @@ final class LocalSandboxManager
     /** @param list<string> $arguments */
     public function wpCli(string $name, array $arguments): string
     {
-        $fixture = (new PluginFixture($this->config, $this->workingDirectory))->pathFor($name);
+        $fixture = (new PluginFixture($this->config, $this->workingDirectory, databaseDriver: 'sqlite'))->pathFor($name);
         $wordpress = $this->wordpressPaths[$name] ?? $this->runtimeWordpress($name, $fixture.DIRECTORY_SEPARATOR.'wordpress');
 
         return $this->process->capture([
