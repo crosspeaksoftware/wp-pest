@@ -67,7 +67,7 @@ WP_PEST_SANDBOX=local vendor/bin/wp-pest run --tests=browser --matrix=<name>
 WP_PEST_SANDBOX=docker vendor/bin/wp-pest run --tests=browser --matrix=<name>
 ```
 
-The local driver copies the cached WordPress fixture, uses SQLite, runs PHP's built-in server, and executes WP-CLI locally. It requires PHP CLI, the SQLite extension, WP-CLI, and the browser test dependencies. Set `sandbox.driver` to `local`, `docker`, or `auto` in `tests/wp-pest.php`; `WP_PEST_SANDBOX` takes precedence over that setting.
+The local driver copies the cached WordPress fixture (and copies it again whenever the fixture changes), uses the configured database driver (SQLite by default, see [MySQL / MariaDB](#mysql--mariadb)), runs PHP's built-in server, and executes WP-CLI locally. Dependencies and the plugin under test are activated in a single WP-CLI call. PHP notices are written to `debug.log` in the sandbox directory instead of being displayed, because WordPress refuses plugin activations that print output. It requires PHP CLI, the SQLite extension (or `mysqli` for MySQL), WP-CLI, and the browser test dependencies. A project-local WP-CLI (`composer require --dev wp-cli/wp-cli-bundle`) is preferred over a global `wp` and runs with the PHP that runs Pest; `--allow-root` is added automatically when running as root, as CI containers often do. Set `sandbox.driver` to `local`, `docker`, or `auto` in `tests/wp-pest.php`; `WP_PEST_SANDBOX` takes precedence over that setting.
 
 The generated `tests/Pest.php` bootstraps WordPress before Code test files are discovered, while Browser-only runs skip the local WordPress fixture.
 It also increases Pest Browser's default wait timeout from five seconds to one minute.
@@ -223,8 +223,13 @@ when the plugin under test, its dependencies, constants, or the target database
 change, then reinstalls WordPress. Tests run inside transactions as with SQLite, and
 `wp_pest()->environment()->database` reports `mysql` or `mariadb`. MySQL fixtures are
 cached in their own `<matrix>--mysql` directory, separate from the SQLite fixture.
-The `mysqli` PHP extension is required. Local browser sandboxes keep using SQLite;
-Docker browser sandboxes use `matrix.browser.database`.
+The `mysqli` PHP extension is required.
+
+Local browser sandboxes follow the same setting. They install into the same database
+with the table prefix `sandbox_<prefix>` (for example `sandbox_wp_`), so they never
+collide with the Code fixture, and a fresh sandbox start drops only those tables. This
+runs Code and Browser suites against a CI database service without Docker. Docker
+browser sandboxes keep using `matrix.browser.database`.
 
 Disable database rollback with `database.transactions` when a test intentionally
 commits or manages its own database lifecycle. Request-state restoration and cache
