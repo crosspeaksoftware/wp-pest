@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use CrossPeak\WpPest\Cli\Application;
+use CrossPeak\WpPest\Config\ConfigLoader;
 use CrossPeak\WpPest\Support\ProcessRunner;
 
 it('initializes site mode by default', function (): void {
@@ -75,9 +76,9 @@ it('initializes plugin mode when requested', function (): void {
 
     expect($exitCode)->toBe(0)
         ->and($config['target'])->toBe('plugin')
-        ->and($config)->not->toHaveKey('plugin')
-        ->and($config['matrix']['wordpress'])->toBe(['^6.9', '^7.0'])
-        ->and($config['matrix']['profiles']['default']['tests'])->toBe(['code', 'browser'])
+        ->and($config)->not->toHaveKeys(['plugin', 'matrix', 'site', 'sandbox'])
+        ->and($config['tests'])->toBe(['code', 'browser'])
+        ->and($config['plugins']['dependencies'])->toBe([])
         ->and($this->workspace.'/tests/Code/PluginTest.php')->toBeFile()
         ->and($this->workspace.'/tests/Browser/PluginTest.php')->toBeFile();
 });
@@ -105,7 +106,7 @@ it('initializes a code-only plugin with a dependency', function (): void {
     expect($exitCode)->toBe(0)
         ->and($config['tests'])->toBe(['code'])
         ->and($config['plugins']['dependencies'])->toBe(['woocommerce'])
-        ->and($config['matrix']['profiles']['default']['tests'])->toBe(['code'])
+        ->and($config)->not->toHaveKey('matrix')
         ->and($this->workspace.'/tests/Code/PluginTest.php')->toBeFile()
         ->and($this->workspace.'/tests/Browser/PluginTest.php')->not->toBeFile()
         ->and(file_get_contents($this->workspace.'/phpunit.xml.dist'))->toContain('<testsuite name="Code">')
@@ -282,3 +283,23 @@ final class RecordingProcess implements ProcessRunner
         return '';
     }
 }
+
+it('generates a plugin configuration that runs against a single environment', function (): void {
+    $previous = getcwd();
+    chdir($this->workspace);
+    ob_start();
+
+    try {
+        (new Application)->run(['wp-pest', 'init', '--target=plugin', '--dependency=woocommerce']);
+        $config = (new ConfigLoader)->load($this->workspace);
+    } finally {
+        ob_end_clean();
+        chdir($previous);
+    }
+
+    // A fresh setup must not inherit demo matrix axes, which could pair a
+    // dependency with a WordPress version it does not support.
+    expect($config->matrixCombinations())->toHaveCount(1)
+        ->and($config->dependencyPlugins())->toHaveCount(1)
+        ->and($config->dependencyPlugins()[0]->slug())->toBe('woocommerce');
+});
