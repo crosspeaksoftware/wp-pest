@@ -14,6 +14,7 @@ final class PestPlugin implements Bootable
     {
         // Pest loads Composer files autoloads before plugin boot. Runtime helpers
         // are registered from src/Runtime/functions.php.
+        Expectations::register();
 
         // Browser testing is optional, so keep wp-pest usable without the
         // Pest Browser plugin installed.

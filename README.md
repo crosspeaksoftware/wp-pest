@@ -486,6 +486,15 @@ Browser tests use the `loginAs*()` helpers instead (see [Browser helpers](#brows
 Code-test users and factories operate in Pest's process, not the separate browser
 sandbox.
 
+### Expectations
+
+`toBeWpError()` asserts that a value is a `WP_Error`, optionally with a given error code. Failures name the actual value or the codes the error carries:
+
+```php
+expect(wp_insert_user(['user_login' => '']))->toBeWpError('empty_user_login');
+expect(my_plugin_save($valid))->not->toBeWpError();
+```
+
 ## Admin screens and responses
 
 Code-test bootstrap loads the WordPress admin APIs before test isolation starts.
