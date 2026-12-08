@@ -10,6 +10,7 @@ use CrossPeak\WpPest\Matrix\MatrixCombination;
 use CrossPeak\WpPest\Runtime\Constants;
 use CrossPeak\WpPest\Support\Process;
 use CrossPeak\WpPest\Support\ProcessRunner;
+use CrossPeak\WpPest\Support\Progress;
 
 final class SandboxManager
 {
@@ -71,6 +72,7 @@ final class SandboxManager
             return $this->local()->start($name, $fresh);
         }
 
+        $started = Progress::step("Starting the Docker browser sandbox {$name}");
         $this->writeCompose($name);
         $seededFromCache = false;
 
@@ -97,7 +99,12 @@ final class SandboxManager
             return $permissions;
         }
 
-        return $this->setupWordPress($name, $seededFromCache);
+        $setup = $this->setupWordPress($name, $seededFromCache);
+        if ($setup === 0) {
+            Progress::done("Browser sandbox {$name} is ready at ".$this->url($name), $started);
+        }
+
+        return $setup;
     }
 
     public function stop(string $name): int

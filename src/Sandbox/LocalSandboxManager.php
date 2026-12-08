@@ -10,6 +10,7 @@ use CrossPeak\WpPest\Matrix\MatrixCombination;
 use CrossPeak\WpPest\Runtime\Constants;
 use CrossPeak\WpPest\Support\Process;
 use CrossPeak\WpPest\Support\ProcessRunner;
+use CrossPeak\WpPest\Support\Progress;
 use RuntimeException;
 
 /**
@@ -56,11 +57,13 @@ final class LocalSandboxManager
     {
         $entry = $this->entry($name);
         $fixture = $this->fixture()->ensure();
+        $started = Progress::step("Starting the local browser sandbox {$name}");
         $wordpress = $this->runtimeWordpress($name, $fixture);
         $this->wordpressPaths[$name] = $wordpress;
         $this->configureRuntime($name, $entry, $wordpress, $fresh);
 
         if (! $this->isInstalled($wordpress)) {
+            Progress::step('Installing WordPress in the browser sandbox');
             $url = $this->url($name);
             $exitCode = $this->process->run([
                 ...$this->wpCliCommand(),
@@ -97,6 +100,7 @@ final class LocalSandboxManager
         // in the admin context, so a separate call would fire admin-only
         // post-activation redirects (such as WooCommerce's setup wizard), and
         // WP-CLI exits silently with status 0 when a redirect happens.
+        Progress::step('Activating '.implode(', ', $slugs));
         $exitCode = $this->process->run([
             ...$this->wpCliCommand(),
             '--path='.$wordpress,
@@ -139,6 +143,8 @@ final class LocalSandboxManager
             $this->stop($name);
             throw new RuntimeException("The local WordPress server did not start; see {$log}.");
         }
+
+        Progress::done("Browser sandbox {$name} is ready at ".$this->url($name), $started);
 
         return 0;
     }
@@ -512,6 +518,7 @@ PHP;
         }
 
         mkdir($runtime, 0775, true);
+        Progress::step("Copying the WordPress fixture to {$runtime}");
         $this->copyDirectory($source, $runtime);
         file_put_contents($stateFile, $state.PHP_EOL);
 

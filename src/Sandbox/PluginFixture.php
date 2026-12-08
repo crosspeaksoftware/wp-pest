@@ -9,6 +9,7 @@ use CrossPeak\WpPest\Config\ValidationException;
 use CrossPeak\WpPest\Runtime\Constants;
 use CrossPeak\WpPest\Support\Process;
 use CrossPeak\WpPest\Support\ProcessRunner;
+use CrossPeak\WpPest\Support\Progress;
 
 final class PluginFixture
 {
@@ -131,10 +132,19 @@ final class PluginFixture
         $sqlitePath = $wordpressPath.DIRECTORY_SEPARATOR.'wp-content'.DIRECTORY_SEPARATOR.'plugins'.DIRECTORY_SEPARATOR.'sqlite-database-integration'.DIRECTORY_SEPARATOR.'db.copy';
 
         $exitCode = 0;
+        $packages = implode(', ', array_map(
+            static fn (string $package, string $version): string => basename($package).' '.$version,
+            array_keys($requirements),
+            $requirements,
+        ));
         if ($composerChanged && is_file($path.DIRECTORY_SEPARATOR.'composer.lock')) {
-            $exitCode = $this->process->run(['composer', 'update', '--no-interaction'], $path, true);
+            $started = Progress::step("Updating the WordPress fixture with Composer ({$packages}) in {$path}");
+            $exitCode = $this->process->run(['composer', 'update', '--no-interaction', '--no-progress'], $path, true);
+            Progress::done('WordPress fixture updated', $started);
         } elseif (! is_file($wordpressPath.DIRECTORY_SEPARATOR.'wp-load.php') || (! $this->usesMysql() && ! is_file($sqlitePath))) {
-            $exitCode = $this->process->run(['composer', 'install'], $path, true);
+            $started = Progress::step("Downloading WordPress and plugins with Composer ({$packages}) into {$path}; later runs reuse this cache");
+            $exitCode = $this->process->run(['composer', 'install', '--no-interaction', '--no-progress'], $path, true);
+            Progress::done('WordPress downloaded', $started);
         }
 
         if ($exitCode !== 0) {
@@ -484,6 +494,8 @@ PHP;
             $this->resetDatabase($fixturePath, $wordpressPath);
         }
 
+        $started = Progress::step('Installing WordPress and activating plugins for Code tests ('.$this->databaseDriver().')');
+
         $script = $fixturePath.DIRECTORY_SEPARATOR.'prepare.php';
         $wpLoad = var_export($wordpressPath.DIRECTORY_SEPARATOR.'wp-load.php', true);
         $plugins = var_export($pluginFiles, true);
@@ -578,6 +590,7 @@ PHP;
 
         file_put_contents($stateFile, $state.PHP_EOL);
         file_put_contents($installationStateFile, $installationState.PHP_EOL);
+        Progress::done('WordPress installed for Code tests', $started);
     }
 
     private function localSourceFingerprint(string $path): string
