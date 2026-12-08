@@ -375,7 +375,7 @@ wp_pest()->pluginVersion('gravityforms');
 wp_pest()->pluginVersionIs('gravityforms', '>=2.10.5');
 wp_pest()->boot(); // once, in tests/Pest.php
 wp_pest()->factory()->user->create(['role' => 'editor']);
-wp_pest()->loginAsAdministrator();
+wp_pest()->actingAsAdministrator();
 ```
 
 Plugin fixtures can enforce WordPress options before the test process loads its
@@ -394,10 +394,10 @@ or a previous test changes an option value:
 The same code-test helpers are available as namespaced functions:
 
 ```php
-use function CrossPeak\WpPest\{loginAsAdministrator, factory};
+use function CrossPeak\WpPest\{actingAsAdministrator, factory};
 
 $customerId = factory()->user->create(['role' => 'customer']);
-$administratorId = loginAsAdministrator();
+$administratorId = actingAsAdministrator();
 ```
 
 For Pest-style helpers, import `CrossPeak\WpPest\loginAsAdmin` and `CrossPeak\WpPest\wpEval` as shown above.
@@ -470,9 +470,9 @@ Tests can use screens, templates, menus, and the base list table without manuall
 requiring admin include files.
 
 ```php
-use function CrossPeak\WpPest\{loginAsAdministrator, captureOutput, onAdminScreen};
+use function CrossPeak\WpPest\{actingAsAdministrator, captureOutput, onAdminScreen};
 
-loginAsAdministrator();
+actingAsAdministrator();
 onAdminScreen('dashboard'); // Lasts until WordPressTestCase restores state.
 $html = captureOutput(fn () => render_my_settings_page());
 expect($html)->toContain('Settings');
