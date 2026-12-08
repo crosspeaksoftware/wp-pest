@@ -17,6 +17,16 @@ it('resolves relative navigations and keeps fluent browser chains wrapped', func
         ]);
 });
 
+it('accepts dialogs on the current page and on later navigations', function (): void {
+    $playwright = new RecordingPlaywrightPage;
+    $page = new WpPage(new PlaywrightBackedBrowserPage($playwright), static fn (string $path): string => $path);
+
+    expect($page->acceptDialogs())->toBe($page)
+        ->and($playwright->initScripts)->toHaveCount(1)
+        ->and($playwright->initScripts[0])->toContain('window.confirm = () => true')
+        ->and($playwright->evaluated)->toBe($playwright->initScripts);
+});
+
 it('waits for the browser to leave a site-relative path', function (): void {
     $playwright = new RecordingPlaywrightPage;
     $page = new WpPage(new PlaywrightBackedBrowserPage($playwright), static fn (string $path): string => 'http://wordpress.test/blog/'.ltrim($path, '/'));
@@ -24,6 +34,12 @@ it('waits for the browser to leave a site-relative path', function (): void {
     expect($page->waitForNavigationAwayFrom('/wp-login.php'))->toBe($page)
         ->and($playwright->waits[0][1])->toBe('/blog/wp-login.php')
         ->and($playwright->waits[0][0])->toContain('document.readyState === "complete"');
+});
+
+it('refuses to accept dialogs without a Playwright page', function (): void {
+    $page = new WpPage(new RecordingBrowserPage, static fn (string $path): string => $path);
+
+    expect(fn () => $page->acceptDialogs())->toThrow(LogicException::class, 'underlying Playwright page');
 });
 
 final class PlaywrightBackedBrowserPage

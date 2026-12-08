@@ -163,7 +163,9 @@ $customer = wpCreateUser('customer', ['first_name' => 'Ada', 'meta' => ['billing
 
 loginAs($customer['login'])          // wp-login.php; the default password is "password"
     ->navigate('/my-account/')
-    ->assertSee('Addresses');
+    ->acceptDialogs()                // confirm() returns true from here on
+    ->click('.delete-address')
+    ->assertSee('Address deleted');
 
 loginAsAdmin()->navigate('/wp-admin/plugins.php')->assertSee('Plugins');
 ```
@@ -171,6 +173,7 @@ loginAsAdmin()->navigate('/wp-admin/plugins.php')->assertSee('Plugins');
 - `loginAs($login, $password = 'password')` logs in through `wp-login.php` and returns the page WordPress redirected to, wrapped so relative paths resolve against the sandbox.
 - `loginAsAdmin()` logs in as the seeded `admin` / `password` account and checks that the dashboard loaded.
 - `wpCreateUser($role, $data)` creates a user in the sandbox and returns its `id`, `login`, `password` and `email`. `$data` accepts `wp_insert_user()` fields plus a `meta` array.
+- `acceptDialogs()` makes `confirm()` return true, `prompt()` return its default and `alert()` return immediately, on the current page and on every page loaded later. Pest Browser dismisses dialogs, so "Are you sure?" actions are silently cancelled without it.
 
 Browser tests are not wrapped in a database transaction: the site runs in a separate process. Records created with `wpEval()` or `wpCreateUser()` persist until the sandbox is reset at the start of the next run, so give them unique names or look them up instead of assuming an empty site.
 

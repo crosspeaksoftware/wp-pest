@@ -43,6 +43,29 @@ final class WpPage
     }
 
     /**
+     * Answer JavaScript dialogs as if the user accepted them, on this page and
+     * on every page loaded afterwards.
+     *
+     * Pest Browser dismisses dialogs, so actions guarded by "Are you sure?"
+     * confirm() prompts are otherwise cancelled. confirm() returns true,
+     * prompt() returns its default value, and alert() returns immediately.
+     */
+    public function acceptDialogs(): self
+    {
+        $script = 'window.confirm = () => true; window.prompt = (message, value) => value ?? ""; window.alert = () => {};';
+        $page = method_exists($this->page, 'page') ? $this->page->page() : null;
+
+        if (! is_object($page) || ! method_exists($page, 'context') || ! method_exists($page, 'evaluate')) {
+            throw new \LogicException('acceptDialogs() requires access to Pest Browser\'s underlying Playwright page.');
+        }
+
+        $page->context()->addInitScript($script);
+        $page->evaluate($script);
+
+        return $this;
+    }
+
+    /**
      * Wait until the browser has left a path and the next page has loaded.
      *
      * Use after a click that submits a form, such as a login, so the next
