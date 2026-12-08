@@ -6,7 +6,7 @@ use CrossPeak\WpPest\Config\ConfigLoader;
 use CrossPeak\WpPest\Runtime\WpPest;
 use Pest\Browser\Configuration;
 
-use function CrossPeak\WpPest\actingAsAdmin;
+use function CrossPeak\WpPest\loginAs;
 
 it('prefers the active sandbox url over the configured site url', function (): void {
     file_put_contents($this->workspace.'/tests/wp-pest.php', <<<'PHP'
@@ -158,12 +158,12 @@ it('rolls back sqlite changes between code tests', function (): void {
     }
 });
 
-it('explains that actingAsAdmin requires the optional Pest Browser plugin', function (): void {
+it('explains that browser login requires the optional Pest Browser plugin', function (): void {
     if (class_exists(Configuration::class)) {
         $this->markTestSkipped('Pest Browser is installed in this environment.');
     }
 
-    expect(actingAsAdmin(...))->toThrow(LogicException::class, 'loginAsAdmin() requires pestphp/pest-plugin-browser.');
+    expect(fn () => loginAs('admin'))->toThrow(LogicException::class, 'loginAs() requires pestphp/pest-plugin-browser.');
 });
 
 it('does not roll back an existing PDO transaction when starting isolation', function (): void {

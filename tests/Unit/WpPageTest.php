@@ -17,6 +17,63 @@ it('resolves relative navigations and keeps fluent browser chains wrapped', func
         ]);
 });
 
+it('waits for the browser to leave a site-relative path', function (): void {
+    $playwright = new RecordingPlaywrightPage;
+    $page = new WpPage(new PlaywrightBackedBrowserPage($playwright), static fn (string $path): string => 'http://wordpress.test/blog/'.ltrim($path, '/'));
+
+    expect($page->waitForNavigationAwayFrom('/wp-login.php'))->toBe($page)
+        ->and($playwright->waits[0][1])->toBe('/blog/wp-login.php')
+        ->and($playwright->waits[0][0])->toContain('document.readyState === "complete"');
+});
+
+final class PlaywrightBackedBrowserPage
+{
+    public function __construct(private readonly RecordingPlaywrightPage $page) {}
+
+    public function page(): RecordingPlaywrightPage
+    {
+        return $this->page;
+    }
+}
+
+final class RecordingPlaywrightPage
+{
+    /** @var list<string> */
+    public array $initScripts = [];
+
+    /** @var list<string> */
+    public array $evaluated = [];
+
+    /** @var list<array{string, mixed}> */
+    public array $waits = [];
+
+    public function waitForFunction(string $expression, mixed $argument = null): self
+    {
+        $this->waits[] = [$expression, $argument];
+
+        return $this;
+    }
+
+    public function context(): self
+    {
+        return $this;
+    }
+
+    public function addInitScript(string $script): self
+    {
+        $this->initScripts[] = $script;
+
+        return $this;
+    }
+
+    public function evaluate(string $script): mixed
+    {
+        $this->evaluated[] = $script;
+
+        return null;
+    }
+}
+
 final class RecordingBrowserPage
 {
     /** @var list<array<int, mixed>> */

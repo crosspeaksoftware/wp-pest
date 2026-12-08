@@ -52,47 +52,84 @@ function wpEvalFile(string $path, array $arguments = []): mixed
 }
 
 /**
- * Log in to the active browser sandbox as its seeded administrator.
+ * Log in to the active browser sandbox through wp-login.php as any user.
+ *
+ * Users created with wpCreateUser() share the default password. The returned
+ * page is wherever WordPress redirected after login (for example the
+ * dashboard, or a plugin's account page for customers).
  *
  * @return WpPage The Pest Browser page, allowing further chained interactions.
  *
- * @throws LogicException When Pest Browser is unavailable or no site URL is configured.
+ * @throws LogicException When Pest Browser or a plugin browser sandbox is unavailable.
  */
-function loginAsAdmin(): WpPage
+function loginAs(string $login, string $password = 'password'): WpPage
 {
     if (! class_exists(Configuration::class)) {
-        throw new LogicException('loginAsAdmin() requires pestphp/pest-plugin-browser.');
+        throw new LogicException('loginAs() requires pestphp/pest-plugin-browser.');
     }
 
     $runtime = wp_pest();
 
     if ($runtime->target() !== 'plugin') {
-        throw new LogicException('loginAsAdmin() is only available for wp-pest plugin browser sandboxes.');
-    }
-
-    $url = $runtime->url();
-
-    if ($url === null || $url === '') {
-        throw new LogicException('loginAsAdmin() requires an active WordPress browser URL.');
+        throw new LogicException('loginAs() is only available for wp-pest plugin browser sandboxes.');
     }
 
     $visit = 'visit';
 
-    $page = new WpPage(
-        $visit($runtime->urlFor('/wp-admin/')),
+    return (new WpPage(
+        $visit($runtime->urlFor('/wp-login.php')),
         static fn (string $path): string => wp_pest()->urlFor($path),
-    );
+    ))
+        ->fill('#user_login', $login)
+        ->fill('#user_pass', $password)
+        ->click('#wp-submit')
+        ->waitForNavigationAwayFrom('/wp-login.php');
+}
 
-    if (str_contains($page->url(), '/wp-login.php')) {
-        $page->fill('#user_login', 'admin')
-            ->fill('#user_pass', 'password')
-            ->click('#wp-submit');
-    }
-
-    $page->assertPathBeginsWith('/wp-admin')
+/**
+ * Log in to the active browser sandbox as its seeded administrator (admin / password).
+ *
+ * @return WpPage The dashboard page, allowing further chained interactions.
+ */
+function loginAsAdmin(): WpPage
+{
+    return loginAs('admin')
+        ->assertPathBeginsWith('/wp-admin')
         ->assertSee('Dashboard');
+}
 
-    return $page;
+/**
+ * Create a user in the active browser sandbox and return its credentials.
+ *
+ * The password defaults to "password", matching loginAs(). Additional
+ * wp_insert_user() fields and user meta (under "meta") may be supplied.
+ *
+ * @param  array<string, mixed>  $data
+ * @return array{id: int, login: string, password: string, email: string}
+ */
+function wpCreateUser(string $role = 'subscriber', array $data = []): array
+{
+    /** @var array{id: int, login: string, password: string, email: string} */
+    return wpEval(<<<'PHP'
+        $meta = $args['data']['meta'] ?? [];
+        unset($args['data']['meta']);
+        $login = $args['data']['user_login'] ?? 'user_'.wp_generate_password(8, false);
+        $user = array_merge([
+            'user_login' => $login,
+            'user_pass' => 'password',
+            'user_email' => $login.'@example.test',
+            'role' => $args['role'],
+        ], $args['data']);
+        $id = wp_insert_user($user);
+        if (is_wp_error($id)) {
+            throw new RuntimeException($id->get_error_message());
+        }
+        foreach ($meta as $key => $value) {
+            update_user_meta($id, $key, $value);
+        }
+
+        return ['id' => $id, 'login' => $user['user_login'], 'password' => $user['user_pass'], 'email' => $user['user_email']];
+        PHP, ['role' => $role, 'data' => $data]);
 }
 
 /**
@@ -153,12 +190,6 @@ function interceptWpDie(callable $callback): mixed
 function captureAjax(callable $callback): AjaxResponse
 {
     return ResponseCapture::ajax($callback);
-}
-
-/** Compatibility alias for browser login. Prefer loginAsAdmin(). */
-function actingAsAdmin(): WpPage
-{
-    return loginAsAdmin();
 }
 
 /** Authenticate an existing user in the code-test process. */

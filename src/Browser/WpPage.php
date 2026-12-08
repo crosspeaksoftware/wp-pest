@@ -42,6 +42,29 @@ final class WpPage
         return $this;
     }
 
+    /**
+     * Wait until the browser has left a path and the next page has loaded.
+     *
+     * Use after a click that submits a form, such as a login, so the next
+     * assertion runs against the page the submission led to rather than
+     * the page that was still unloading.
+     */
+    public function waitForNavigationAwayFrom(string $path): self
+    {
+        $page = method_exists($this->page, 'page') ? $this->page->page() : null;
+
+        if (! is_object($page) || ! method_exists($page, 'waitForFunction')) {
+            throw new \LogicException('waitForNavigationAwayFrom() requires access to Pest Browser\'s underlying Playwright page.');
+        }
+
+        $page->waitForFunction(
+            'path => window.location.pathname.replace(/\\/+$/, "") !== path.replace(/\\/+$/, "") && document.readyState === "complete"',
+            '/'.ltrim((string) parse_url(($this->resolveUrl)($path), PHP_URL_PATH), '/'),
+        );
+
+        return $this;
+    }
+
     /** Return the current page URL. */
     public function url(): string
     {

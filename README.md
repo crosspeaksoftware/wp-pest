@@ -152,7 +152,27 @@ Use arrays and scalar values rather than PHP services or closures. Resources,
 recursive data, non-finite numbers, and invalid UTF-8 produce JSON encoding errors. Fixture output and plugin output are ignored around the
 returned result. Existing single-argument `wpEval($code)` calls remain supported.
 
-`wpEval()` runs the provided PHP body in the active plugin sandbox with `$wpdb` available and returns its JSON-compatible result. The WordPress site runs in a separate Docker/PHP process, unlike a Laravel app booted inside Pest's process, so WordPress objects and services cannot be used directly in the test process. `wpEval()` and `wpEvalFile()` are the RPC boundary for setup and inspection; keep returned values JSON-compatible and use `wp_pest()->wpCli()` when full WP-CLI output or a non-PHP CLI command is needed. `loginAsAdmin()` is limited to plugin browser sandboxes, logs in with the seeded `admin` / `password` account, and returns a relative-navigation-aware browser page for chaining. These helpers require the optional Pest Browser plugin when used.
+`wpEval()` runs the provided PHP body in the active plugin sandbox with `$wpdb` available and returns its JSON-compatible result. The WordPress site runs in a separate Docker/PHP process, unlike a Laravel app booted inside Pest's process, so WordPress objects and services cannot be used directly in the test process. `wpEval()` and `wpEvalFile()` are the RPC boundary for setup and inspection; keep returned values JSON-compatible and use `wp_pest()->wpCli()` when full WP-CLI output or a non-PHP CLI command is needed. These helpers require the optional Pest Browser plugin when used.
+
+### Browser helpers
+
+```php
+use function CrossPeak\WpPest\{loginAs, loginAsAdmin, wpCreateUser};
+
+$customer = wpCreateUser('customer', ['first_name' => 'Ada', 'meta' => ['billing_city' => 'Boston']]);
+
+loginAs($customer['login'])          // wp-login.php; the default password is "password"
+    ->navigate('/my-account/')
+    ->assertSee('Addresses');
+
+loginAsAdmin()->navigate('/wp-admin/plugins.php')->assertSee('Plugins');
+```
+
+- `loginAs($login, $password = 'password')` logs in through `wp-login.php` and returns the page WordPress redirected to, wrapped so relative paths resolve against the sandbox.
+- `loginAsAdmin()` logs in as the seeded `admin` / `password` account and checks that the dashboard loaded.
+- `wpCreateUser($role, $data)` creates a user in the sandbox and returns its `id`, `login`, `password` and `email`. `$data` accepts `wp_insert_user()` fields plus a `meta` array.
+
+Browser tests are not wrapped in a database transaction: the site runs in a separate process. Records created with `wpEval()` or `wpCreateUser()` persist until the sandbox is reset at the start of the next run, so give them unique names or look them up instead of assuming an empty site.
 
 For plugin Code tests, the first run creates a real WordPress fixture under `<system-temp>/wp-pest-<project-hash>/fixtures`, backed by the WordPress SQLite integration so no external database service is required. Fixtures are cached separately for each project outside the plugin source tree, so symlinked plugins cannot cause WordPress to misidentify dependency paths. System temporary-directory cleanup may evict this cache; the next run recreates it. Existing `.wp-pest/fixtures` directories are no longer used and may be removed. The fixture installs Twenty Twenty-Five from WordPress.org as its default theme, WordPress is installed, and the plugin under test is loaded before the Code suite runs.
 
@@ -375,7 +395,7 @@ wp_pest()->pluginVersion('gravityforms');
 wp_pest()->pluginVersionIs('gravityforms', '>=2.10.5');
 wp_pest()->boot(); // once, in tests/Pest.php
 wp_pest()->factory()->user->create(['role' => 'editor']);
-wp_pest()->actingAsAdministrator();
+wp_pest()->actingAsAdministrator(); // Code tests
 ```
 
 Plugin fixtures can enforce WordPress options before the test process loads its
@@ -459,9 +479,9 @@ attachment with `create()` only makes a record and does not copy a file.
 Use `actingAs()`, `actingAsRole()`, and `actingAsGuest()` for Code tests. The existing
 `actingAsAdministrator()` still reuses a seeded administrator or creates one; an
 account merely named `admin` is never treated as privileged without that role.
-Use `loginAsAdmin()` for Browser tests. The older browser name `actingAsAdmin()`
-remains an alias, so existing suites keep working. Code-test users and factories
-operate in Pest's process, not the separate browser sandbox.
+Browser tests use the `loginAs*()` helpers instead (see [Browser helpers](#browser-helpers)).
+Code-test users and factories operate in Pest's process, not the separate browser
+sandbox.
 
 ## Admin screens and responses
 
