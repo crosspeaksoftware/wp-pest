@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use CrossPeak\WpPest\Config\ConfigLoader;
+use CrossPeak\WpPest\Config\ValidationException;
 use CrossPeak\WpPest\Sandbox\LocalSandboxManager;
 use CrossPeak\WpPest\Sandbox\PluginFixture;
 use CrossPeak\WpPest\Support\ProcessRunner;
@@ -55,6 +56,22 @@ function startLocalSandbox(string $workspace, LocalSandboxRecordingProcess $proc
 
     return $workspace.'/.wp-pest/sandboxes/'.$name;
 }
+
+it('names the failed step and the PHP error log when activation fails', function (): void {
+    localSandboxWorkspace($this->workspace);
+    $config = (new ConfigLoader)->load($this->workspace);
+    $name = $config->matrixCombinations()[0]->name();
+    $manager = new LocalSandboxManager($config, $this->workspace, new LocalSandboxRecordingProcess(failOn: 'activate'));
+
+    try {
+        expect(fn () => $manager->start($name, fresh: true))->toThrow(
+            ValidationException::class,
+            "could not activate akismet, plugin-under-test (WP-CLI exit code 1). WP-CLI output is shown above; PHP errors are logged to {$this->workspace}/.wp-pest/sandboxes/{$name}/debug.log.",
+        );
+    } finally {
+        $manager->stop($name);
+    }
+});
 
 it('activates dependencies and the plugin under test in one WP-CLI call', function (): void {
     localSandboxWorkspace($this->workspace);
@@ -148,11 +165,14 @@ final class LocalSandboxRecordingProcess implements ProcessRunner
     /** @var list<list<string>> */
     public array $commands = [];
 
+    /** @param  string|null  $failOn  Fail the first command containing this argument. */
+    public function __construct(private readonly ?string $failOn = null) {}
+
     public function run(array $command, ?string $cwd = null, bool $passthru = false): int
     {
         $this->commands[] = $command;
 
-        return 0;
+        return $this->failOn !== null && in_array($this->failOn, $command, true) ? 1 : 0;
     }
 
     public function capture(array $command, ?string $cwd = null): string

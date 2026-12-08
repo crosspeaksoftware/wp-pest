@@ -75,7 +75,7 @@ final class LocalSandboxManager
                 '--skip-email',
             ], $this->workingDirectory, true);
             if ($exitCode !== 0) {
-                return $exitCode;
+                throw $this->stepFailed($name, 'install WordPress', $exitCode);
             }
         }
 
@@ -105,7 +105,7 @@ final class LocalSandboxManager
             ...$slugs,
         ], $this->workingDirectory, true);
         if ($exitCode !== 0) {
-            return $exitCode;
+            throw $this->stepFailed($name, 'activate '.implode(', ', $slugs), $exitCode);
         }
 
         $port = $this->port($entry);
@@ -324,6 +324,17 @@ final class LocalSandboxManager
         if (is_file($database)) {
             unlink($database);
         }
+    }
+
+    private function stepFailed(string $name, string $step, int $exitCode): ValidationException
+    {
+        return new ValidationException([sprintf(
+            'The local browser sandbox %s could not %s (WP-CLI exit code %d). WP-CLI output is shown above; PHP errors are logged to %s.',
+            $name,
+            $step,
+            $exitCode,
+            $this->sandboxDirectory($name).DIRECTORY_SEPARATOR.'debug.log',
+        )]);
     }
 
     /**
