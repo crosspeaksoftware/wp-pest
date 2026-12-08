@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use CrossPeak\WpPest\Cli\Application;
 use CrossPeak\WpPest\Config\ConfigLoader;
+use CrossPeak\WpPest\Config\ValidationException;
 use CrossPeak\WpPest\Support\Process;
 use CrossPeak\WpPest\Support\ProcessRunner;
 
@@ -130,69 +131,55 @@ it('rejects invalid init targets', function (): void {
         ->and($this->workspace.'/tests/wp-pest.php')->not->toBeFile();
 });
 
-it('runs only code tests when requested', function (): void {
+it('passes Pest test selection through unchanged for site targets', function (): void {
     prepareRunWorkspace($this->workspace);
     $process = new RecordingProcess;
     $previous = getcwd();
     chdir($this->workspace);
 
     try {
-        $exitCode = (new Application($process))->run(['wp-pest', 'run', '--tests=code']);
+        $exitCode = (new Application($process))->run(['wp-pest', 'run', '--testsuite=Code', '--filter=home']);
     } finally {
         chdir($previous);
     }
 
     expect($exitCode)->toBe(0)
-        ->and($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', 'tests/Code']);
+        ->and($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', '--testsuite=Code', '--filter=home']);
 });
 
-it('runs only browser tests when requested', function (): void {
+it('does not forward --matrix to pest', function (): void {
     prepareRunWorkspace($this->workspace);
     $process = new RecordingProcess;
     $previous = getcwd();
     chdir($this->workspace);
 
     try {
-        $exitCode = (new Application($process))->run(['wp-pest', 'run', '--tests=browser']);
+        (new Application($process))->run(['wp-pest', 'run', '--matrix', 'all', 'tests/Code']);
     } finally {
         chdir($previous);
     }
 
-    expect($exitCode)->toBe(0)
-        ->and($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', 'tests/Browser']);
+    expect($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', 'tests/Code']);
 });
 
-it('translates the browser testsuite into an explicit test path', function (): void {
+it('points removed run options at their replacements', function (string $option, string $replacement): void {
     prepareRunWorkspace($this->workspace);
-    $process = new RecordingProcess;
     $previous = getcwd();
     chdir($this->workspace);
 
     try {
-        $exitCode = (new Application($process))->run(['wp-pest', 'run', '--testsuite=Browser']);
+        $exitCode = (new Application(new RecordingProcess))->run(['wp-pest', 'run', $option]);
     } finally {
         chdir($previous);
     }
 
-    expect($exitCode)->toBe(0)
-        ->and($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', 'tests/Browser']);
-});
-
-it('does not forward wp-pest options to pest', function (): void {
-    prepareRunWorkspace($this->workspace);
-    $process = new RecordingProcess;
-    $previous = getcwd();
-    chdir($this->workspace);
-
-    try {
-        $exitCode = (new Application($process))->run(['wp-pest', 'run', '--target=site', '--tests=code', '--filter=home']);
-    } finally {
-        chdir($previous);
-    }
-
-    expect($exitCode)->toBe(0)
-        ->and($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', 'tests/Code', '--filter=home']);
-});
+    expect($exitCode)->toBe(1)
+        ->and(fn () => (new Application(new RecordingProcess))->validateRunArguments([$option]))
+        ->toThrow(ValidationException::class, $replacement);
+})->with([
+    ['--tests=code', '--testsuite=Code'],
+    ['--target=site', 'WP_PEST_TARGET'],
+]);
 
 it('explains that socket_create_listen() is required before browser tests start', function (): void {
     file_put_contents($this->workspace.'/tests/wp-pest.php', <<<'PHP'
@@ -215,7 +202,7 @@ PHP);
     };
 
     [$doctorExitCode, $doctorOutput] = $runWithoutSockets(['doctor']);
-    [$runExitCode, $runOutput] = $runWithoutSockets(['run', '--tests=browser']);
+    [$runExitCode, $runOutput] = $runWithoutSockets(['run', '--testsuite=Browser']);
 
     expect($doctorExitCode)->toBe(1)
         ->and($doctorOutput)->toContain('socket_create_listen()', 'Code-only tests do not require it')
@@ -237,7 +224,7 @@ PHP);
     file_put_contents($this->workspace.'/vendor/bin/pest', "<?php\nexit(0);\n");
 
     $autoload = dirname(__DIR__, 2).'/vendor/autoload.php';
-    $script = 'require '.var_export($autoload, true).'; chdir('.var_export($this->workspace, true).'); exit((new \\CrossPeak\\WpPest\\Cli\\Application)->run(["wp-pest", "run", "--tests=code"]));';
+    $script = 'require '.var_export($autoload, true).'; chdir('.var_export($this->workspace, true).'); exit((new \\CrossPeak\\WpPest\\Cli\\Application)->run(["wp-pest", "run", "--testsuite=Code"]));';
     exec(escapeshellarg(PHP_BINARY).' -n -d disable_functions=socket_create_listen -r '.escapeshellarg($script).' 2>&1', $output, $exitCode);
 
     expect($exitCode)->toBe(0)

@@ -71,13 +71,13 @@ vendor/bin/pest --testsuite=Code
 vendor/bin/pest --testsuite=Browser
 ```
 
-For plugin browser tests, `vendor/bin/pest --testsuite=Browser` automatically starts and stops the first generated matrix sandbox. Test runs remove the selected sandbox's WordPress and database volumes before setup so every run starts from a clean installation. The exact WordPress core and dependency plugin packages remain cached in the matrix fixture and are copied into the fresh runtime volume, avoiding repeat downloads after the first run. Use `vendor/bin/wp-pest run --tests=browser --matrix=<name>` to select a particular combination, or `--matrix=all` to run every combination. Manual `sandbox:start` remains non-destructive; use `sandbox:reset` when you explicitly want to recreate a manually managed sandbox.
+For plugin browser tests, `vendor/bin/pest --testsuite=Browser` automatically starts and stops the first generated matrix sandbox. Test runs remove the selected sandbox's WordPress and database volumes before setup so every run starts from a clean installation. The exact WordPress core and dependency plugin packages remain cached in the matrix fixture and are copied into the fresh runtime volume, avoiding repeat downloads after the first run. Use `vendor/bin/wp-pest run --matrix=<name> --testsuite=Browser` to run against a particular combination, or `--matrix=all` to run every combination. Manual `sandbox:start` remains non-destructive; use `sandbox:reset` when you explicitly want to recreate a manually managed sandbox.
 
 Plugin browser tests use an automatic sandbox driver by default. A normal current-PHP/SQLite-compatible run uses the local sandbox; explicit MariaDB requirements, multiple PHP versions, or an explicit Docker selection use Docker. You can override the selection:
 
 ```bash
-WP_PEST_SANDBOX=local vendor/bin/wp-pest run --tests=browser --matrix=<name>
-WP_PEST_SANDBOX=docker vendor/bin/wp-pest run --tests=browser --matrix=<name>
+WP_PEST_SANDBOX=local vendor/bin/wp-pest run --matrix=<name> --testsuite=Browser
+WP_PEST_SANDBOX=docker vendor/bin/wp-pest run --matrix=<name> --testsuite=Browser
 ```
 
 The local driver copies the cached WordPress fixture (and copies it again whenever the fixture changes), uses the configured database driver (SQLite by default, see [MySQL / MariaDB](#mysql--mariadb)), runs PHP's built-in server, and executes WP-CLI locally. Dependencies and the plugin under test are activated in a single WP-CLI call. PHP notices are written to `debug.log` in the sandbox directory instead of being displayed, because WordPress refuses plugin activations that print output. It requires PHP CLI, the SQLite extension (or `mysqli` for MySQL), WP-CLI, and the browser test dependencies. A project-local WP-CLI (`composer require --dev wp-cli/wp-cli-bundle`) is preferred over a global `wp` and runs with the PHP that runs Pest; `--allow-root` is added automatically when running as root, as CI containers often do. Set `sandbox.driver` to `local`, `docker`, or `auto` in `tests/wp-pest.php`; `WP_PEST_SANDBOX` takes precedence over that setting.
@@ -384,10 +384,17 @@ vendor/bin/wp-pest matrix:list
 vendor/bin/wp-pest run # first generated combination
 vendor/bin/wp-pest run --matrix=all
 vendor/bin/wp-pest run --matrix=default--wp-7.0--query-monitor-3.20.0--premium-plugin-1.3.0
+vendor/bin/wp-pest run --matrix=all --testsuite=Browser --filter=checkout
 vendor/bin/wp-pest sandbox:start default--wp-7.0--query-monitor-3.20.0--premium-plugin-1.3.0
 vendor/bin/wp-pest sandbox:reset default--wp-7.0--query-monitor-3.20.0--premium-plugin-1.3.0
 vendor/bin/wp-pest sandbox:destroy default--wp-7.0--query-monitor-3.20.0--premium-plugin-1.3.0
 ```
+
+Select test types the way Pest does, with `--testsuite=Code`, `--testsuite=Browser`
+or `tests/Code` and `tests/Browser` paths. Use `vendor/bin/pest` for a single
+environment and `wp-pest run` to run against matrix combinations: `--matrix` is its
+only option, and every other argument is passed to Pest. A combination whose
+profile excludes the selected test type is skipped.
 
 ## Runtime helpers
 
@@ -747,7 +754,6 @@ verify any plugin-specific service or feature initialization.
 ## CI overrides
 
 - `WP_PEST_TARGET`
-- `WP_PEST_TESTS`
 - `WP_PEST_URL`
 - `WP_PEST_PLUGIN_PATH`
 - `WP_PEST_WORDPRESS_VERSION`

@@ -192,8 +192,6 @@ final class Application
     private function runPest(string $workingDirectory, array $arguments): int
     {
         $environment = $this->captureEnvironment([
-            'WP_PEST_TARGET',
-            'WP_PEST_TESTS',
             'WP_PEST_WORDPRESS_PATH',
             'WP_PEST_MATRIX',
             'WP_PEST_ACTIVE_URL',
@@ -210,107 +208,139 @@ final class Application
     /**
      * @param  list<string>  $arguments
      */
+    /**
+     * Reject options that `run` used to accept, naming what replaces them.
+     *
+     * @param  list<string>  $arguments
+     */
+    public function validateRunArguments(array $arguments): void
+    {
+        $removed = [
+            'tests' => 'wp-pest run no longer accepts --tests. Select test types the way Pest does: --testsuite=Code, --testsuite=Browser, or tests/Code and tests/Browser paths.',
+            'target' => 'wp-pest run no longer accepts --target. Set target in tests/wp-pest.php, or WP_PEST_TARGET for a one-off override.',
+        ];
+        foreach ($removed as $option => $message) {
+            if ($this->option($arguments, $option) !== null || in_array("--{$option}", $arguments, true)) {
+                throw new ValidationException([$message]);
+            }
+        }
+    }
+
     private function runPestWithEnvironment(string $workingDirectory, array $arguments): int
     {
-        $target = $this->option($arguments, 'target');
-        $tests = $this->option($arguments, 'tests');
-        if ($tests === null) {
-            $suite = $this->option($arguments, 'testsuite');
-            $suiteTests = $suite === null ? [] : array_map('strtolower', array_map('trim', explode(',', $suite)));
-            if ($suiteTests !== [] && array_diff($suiteTests, ['code', 'browser']) === []) {
-                $tests = implode(',', $suiteTests);
-            }
-        }
-        $pestArguments = $this->pestArguments($workingDirectory, $arguments, $tests);
-
-        if ($target !== null) {
-            putenv("WP_PEST_TARGET={$target}");
-        }
+        $this->validateRunArguments($arguments);
+        // --matrix is the only wp-pest option; everything else is Pest's. Test
+        // types are selected the same way as with plain Pest: --testsuite or paths.
+        $matrix = $this->option($arguments, 'matrix') ?? (getenv('WP_PEST_MATRIX') ?: null);
+        $arguments = $this->withoutOption($arguments, 'matrix');
+        [$requested, $fromPaths] = $this->requestedTests($arguments);
 
         $config = (new ConfigLoader)->load($workingDirectory);
-        $matrix = $this->option($arguments, 'matrix') ?? getenv('WP_PEST_MATRIX') ?: null;
 
-        if ($config->target() === 'plugin') {
-            $manager = new SandboxManager($config, $workingDirectory);
-            $matrixNames = $manager->matrixNames($matrix);
+        if ($config->target() !== 'plugin') {
+            $this->assertBrowserRequirements($this->selectedTests($config->tests(), $requested));
 
-            foreach ($matrixNames as $name) {
-                $entryTests = $this->selectedTests($this->matrixEntry($config, $name)->tests(), $tests);
-                $this->assertBrowserRequirements($entryTests);
+            return $this->process->run(array_merge([PHP_BINARY, $this->pestBinary($workingDirectory)], $arguments), $workingDirectory, true);
+        }
+
+        $manager = new SandboxManager($config, $workingDirectory);
+        $matrixNames = $manager->matrixNames($matrix);
+
+        foreach ($matrixNames as $name) {
+            $this->assertBrowserRequirements($this->selectedTests($this->matrixEntry($config, $name)->tests(), $requested));
+        }
+
+        $exitCode = 0;
+
+        foreach ($matrixNames as $name) {
+            $entry = $this->matrixEntry($config, $name);
+            $entryTests = $this->selectedTests($entry->tests(), $requested);
+            if ($entryTests === []) {
+                continue;
             }
 
-            $exitCode = 0;
+            fwrite(STDOUT, PHP_EOL.'wp-pest matrix: '.$name.' (tests: '.implode(', ', $entryTests).')'.PHP_EOL);
 
-            foreach ($matrixNames as $name) {
-                $entry = $this->matrixEntry($config, $name);
-                $entryTests = $this->selectedTests($entry->tests(), $tests);
-                if ($entryTests === []) {
-                    continue;
+            putenv("WP_PEST_MATRIX={$name}");
+            putenv('WP_PEST_ACTIVE_URL');
+
+            $fixtureManager = new PluginFixture($config, $workingDirectory);
+            $fixture = $fixtureManager->ensure();
+            putenv("WP_PEST_WORDPRESS_PATH={$fixture}/wordpress");
+            $resolved = $fixtureManager->resolvedWordpressVersion();
+            putenv($resolved === null ? 'WP_PEST_RESOLVED_WORDPRESS_VERSION' : "WP_PEST_RESOLVED_WORDPRESS_VERSION={$resolved}");
+
+            $browser = in_array('browser', $entryTests, true);
+            if ($browser) {
+                $start = $manager->start($name, fresh: true);
+                if ($start !== 0) {
+                    return $start;
                 }
 
-                fwrite(STDOUT, PHP_EOL.'wp-pest matrix: '.$name.' (tests: '.implode(', ', $entryTests).')'.PHP_EOL);
+                putenv('WP_PEST_ACTIVE_URL='.$manager->url($name));
+            }
 
-                putenv("WP_PEST_MATRIX={$name}");
-                putenv('WP_PEST_TESTS='.implode(',', $entryTests));
-                putenv('WP_PEST_ACTIVE_URL');
+            // Explicit paths are passed through; otherwise run the directories
+            // of the test types this matrix entry includes.
+            $entryArguments = $fromPaths ? $arguments : $this->entryArguments($workingDirectory, $arguments, $entryTests);
+            if ($entry->groups() !== []) {
+                $entryArguments[] = '--group='.implode(',', $entry->groups());
+            }
 
-                $fixtureManager = new PluginFixture($config, $workingDirectory);
-                $fixture = $fixtureManager->ensure();
-                putenv("WP_PEST_WORDPRESS_PATH={$fixture}/wordpress");
-                $resolved = $fixtureManager->resolvedWordpressVersion();
-                putenv($resolved === null ? 'WP_PEST_RESOLVED_WORDPRESS_VERSION' : "WP_PEST_RESOLVED_WORDPRESS_VERSION={$resolved}");
-
-                $browser = in_array('browser', $entryTests, true);
+            try {
+                $exitCode = $this->process->run(array_merge([PHP_BINARY, $this->pestBinary($workingDirectory)], $entryArguments), $workingDirectory, true);
+            } finally {
                 if ($browser) {
-                    $start = $manager->start($name, fresh: true);
-                    if ($start !== 0) {
-                        return $start;
-                    }
-
-                    putenv('WP_PEST_ACTIVE_URL='.$manager->url($name));
-                }
-
-                $entryArguments = $this->pestArguments($workingDirectory, $arguments, implode(',', $entryTests));
-                if ($entry->groups() !== []) {
-                    $entryArguments[] = '--group='.implode(',', $entry->groups());
-                }
-
-                try {
-                    $exitCode = $this->process->run(array_merge([PHP_BINARY, $this->pestBinary($workingDirectory)], $entryArguments), $workingDirectory, true);
-                } finally {
-                    if ($browser) {
-                        $manager->stop($name);
-                    }
-                }
-
-                if ($exitCode !== 0) {
-                    return $exitCode;
+                    $manager->stop($name);
                 }
             }
 
-            return $exitCode;
+            if ($exitCode !== 0) {
+                return $exitCode;
+            }
         }
 
-        $this->assertBrowserRequirements($this->selectedTests($config->tests(), $tests));
+        return $exitCode;
+    }
 
-        if ($tests !== null) {
-            putenv("WP_PEST_TESTS={$tests}");
+    /**
+     * The test types requested with --testsuite or with tests/Code and tests/Browser paths.
+     *
+     * @param  list<string>  $arguments
+     * @return array{list<string>|null, bool} The requested types (null for all) and whether they came from paths.
+     */
+    private function requestedTests(array $arguments): array
+    {
+        $suite = $this->option($arguments, 'testsuite');
+        if ($suite !== null) {
+            $suites = array_map('strtolower', array_map('trim', explode(',', $suite)));
+            if (array_diff($suites, ['code', 'browser']) === []) {
+                return [array_values(array_unique($suites)), false];
+            }
         }
 
-        return $this->process->run(array_merge([PHP_BINARY, $this->pestBinary($workingDirectory)], $pestArguments), $workingDirectory, true);
+        $tests = [];
+        foreach ($arguments as $argument) {
+            $path = str_replace('\\', '/', strtolower($argument));
+            if (str_contains($path, 'tests/code')) {
+                $tests[] = 'code';
+            }
+            if (str_contains($path, 'tests/browser')) {
+                $tests[] = 'browser';
+            }
+        }
+
+        return $tests === [] ? [null, false] : [array_values(array_unique($tests)), true];
     }
 
     /**
      * @param  list<string>  $configuredTests
+     * @param  list<string>|null  $requestedTests
      * @return list<string>
      */
-    private function selectedTests(array $configuredTests, ?string $requestedTests): array
+    private function selectedTests(array $configuredTests, ?array $requestedTests): array
     {
-        if ($requestedTests === null || $requestedTests === '') {
-            return $configuredTests;
-        }
-
-        return array_values(array_intersect($configuredTests, array_map('trim', explode(',', $requestedTests))));
+        return $requestedTests === null ? $configuredTests : array_values(array_intersect($configuredTests, $requestedTests));
     }
 
     /**
@@ -412,7 +442,7 @@ final class Application
     private function help(): int
     {
         echo "Usage: wp-pest <command>\n";
-        echo "Commands: init [--target=plugin|site] [--tests=code|browser|code,browser] [--dependency=slug], doctor, run, matrix:list, sandbox:start, sandbox:stop, sandbox:reset, sandbox:destroy\n";
+        echo "Commands: init [--target=plugin|site] [--tests=code|browser|code,browser] [--dependency=slug], doctor, run [--matrix=<name>|all] [pest arguments], matrix:list, sandbox:start, sandbox:stop, sandbox:reset, sandbox:destroy\n";
 
         return 0;
     }
@@ -549,12 +579,31 @@ final class Application
     }
 
     /**
+     * Replace a --testsuite selection with the directories of the given test types.
+     *
+     * @param  list<string>  $arguments
+     * @param  list<string>  $tests
+     * @return list<string>
+     */
+    private function entryArguments(string $workingDirectory, array $arguments, array $tests): array
+    {
+        $paths = [];
+        foreach (['code' => 'tests/Code', 'browser' => 'tests/Browser'] as $test => $path) {
+            if (in_array($test, $tests, true) && is_dir($workingDirectory.DIRECTORY_SEPARATOR.$path)) {
+                $paths[] = $path;
+            }
+        }
+
+        return array_merge($paths, $this->withoutOption($arguments, 'testsuite'));
+    }
+
+    /**
      * @param  list<string>  $arguments
      * @return list<string>
      */
-    private function pestArguments(string $workingDirectory, array $arguments, ?string $tests): array
+    private function withoutOption(array $arguments, string $name): array
     {
-        $filteredArguments = [];
+        $filtered = [];
         $skipNext = false;
         foreach ($arguments as $argument) {
             if ($skipNext) {
@@ -562,44 +611,17 @@ final class Application
 
                 continue;
             }
-
-            if (in_array($argument, ['--target', '--tests', '--matrix'], true)
-                || ($tests !== null && $argument === '--testsuite')) {
+            if ($argument === "--{$name}") {
                 $skipNext = true;
 
                 continue;
             }
-
-            if (str_starts_with($argument, '--target=')
-                || str_starts_with($argument, '--tests=')
-                || str_starts_with($argument, '--matrix=')
-                || ($tests !== null && str_starts_with($argument, '--testsuite='))) {
-                continue;
-            }
-
-            $filteredArguments[] = $argument;
-        }
-        $arguments = $filteredArguments;
-
-        if ($tests === null || $tests === '') {
-            return $arguments;
-        }
-
-        $paths = [];
-
-        foreach (array_map('trim', explode(',', $tests)) as $test) {
-            $path = match ($test) {
-                'code' => 'tests/Code',
-                'browser' => 'tests/Browser',
-                default => null,
-            };
-
-            if ($path !== null && is_dir($workingDirectory.DIRECTORY_SEPARATOR.$path)) {
-                $paths[] = $path;
+            if (! str_starts_with($argument, "--{$name}=")) {
+                $filtered[] = $argument;
             }
         }
 
-        return array_merge($paths, $arguments);
+        return $filtered;
     }
 
     /**

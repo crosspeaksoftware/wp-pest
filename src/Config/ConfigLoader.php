@@ -159,11 +159,6 @@ final class ConfigLoader
         $this->setFromEnv($config, 'database.mysql.password', 'WP_PEST_DB_PASSWORD');
         $this->setFromEnv($config, 'database.mysql.prefix', 'WP_PEST_DB_PREFIX');
 
-        $tests = getenv('WP_PEST_TESTS');
-        if (is_string($tests) && $tests !== '') {
-            $config['tests'] = array_values(array_filter(array_map('trim', explode(',', $tests))));
-        }
-
         return $config;
     }
 

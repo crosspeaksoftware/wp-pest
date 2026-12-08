@@ -214,11 +214,6 @@ final class WpPest
             return $hasCodePath;
         }
 
-        $tests = getenv('WP_PEST_TESTS');
-        if (is_string($tests) && $tests !== '') {
-            return in_array('code', array_map('strtolower', array_map('trim', explode(',', $tests))), true);
-        }
-
         return $this->hasCodeTests();
     }
 

@@ -150,18 +150,15 @@ PHP);
 
 it('applies environment overrides', function (): void {
     putenv('WP_PEST_TARGET=plugin');
-    putenv('WP_PEST_TESTS=browser');
     putenv('WP_PEST_PLUGIN_PATH=plugin-from-env');
 
     try {
         $config = (new ConfigLoader)->load($this->workspace);
 
         expect($config->target())->toBe('plugin')
-            ->and($config->tests())->toBe(['browser'])
             ->and($config->pluginPath())->toBe('plugin-from-env');
     } finally {
         putenv('WP_PEST_TARGET');
-        putenv('WP_PEST_TESTS');
         putenv('WP_PEST_PLUGIN_PATH');
     }
 });
