@@ -283,6 +283,7 @@ PHP);
         "wp plugin install 'https://example.test/premium-addon-1.2.3.zip' --activate --force --allow-root",
         "wp plugin activate 'dependency-2' --allow-root",
         'wp plugin activate plugin-under-test --allow-root',
+        "wp rewrite structure '/%postname%/' --hard --allow-root",
     );
 });
 

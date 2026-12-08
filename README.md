@@ -563,6 +563,16 @@ If a plugin checks `is_admin()` while loading, select the context in
 ```
 
 This defines `WP_ADMIN` before plugins load, including during fixture preparation.
+
+Code fixtures and browser sandboxes use `/%postname%/` permalinks, so URLs such as
+`/my-account/` work in Browser tests and `get_permalink()` returns the same form in
+Code tests. Choose another structure, or `''` for plain `?p=123` links:
+
+```php
+'wordpress' => [
+    'permalink_structure' => '/%year%/%postname%/',
+],
+```
 The choice lasts for the PHP process; run front-end and admin bootstrap tests in
 separate processes/configurations. Selecting a screen later cannot rerun plugin
 initialization. Browser requests select their context through WordPress normally.
@@ -863,9 +873,6 @@ Other things to know when testing a store in the browser:
 
 - Customers are redirected away from `wp-admin` after `actingAs()`. Assert on the
   account page content rather than a `/wp-admin` path.
-- The sandbox uses plain permalinks until a test changes them, so page paths look
-  like `/?page_id=10`. Set a permalink structure with `wpEval()` before visiting
-  pretty URLs.
 - The default Checkout page uses the Checkout block. Plugins that hook the classic
   checkout form need a page containing the `[woocommerce_checkout]` shortcode.
 - Shipping fields only appear on checkout when a shipping method is available, for
@@ -884,8 +891,6 @@ function seed_store(): void
     }
 
     wpEval(<<<'PHP'
-        update_option('permalink_structure', '/%postname%/');
-        flush_rewrite_rules();
         wp_update_post([
             'ID' => wc_get_page_id('checkout'),
             'post_content' => '<!-- wp:shortcode -->[woocommerce_checkout]<!-- /wp:shortcode -->',

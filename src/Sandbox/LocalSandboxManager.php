@@ -112,6 +112,19 @@ final class LocalSandboxManager
             throw $this->stepFailed($name, 'activate '.implode(', ', $slugs), $exitCode);
         }
 
+        // PHP's built-in server routes every non-file request through the router
+        // to index.php, so pretty permalinks need no rewrite configuration.
+        $exitCode = $this->process->run([
+            ...$this->wpCliCommand(),
+            '--path='.$wordpress,
+            'rewrite',
+            'structure',
+            $this->config->permalinkStructure(),
+        ], $this->workingDirectory);
+        if ($exitCode !== 0) {
+            throw $this->stepFailed($name, 'set the permalink structure', $exitCode);
+        }
+
         $port = $this->port($entry);
         $router = $this->writeRouter($name, $wordpress);
         $log = $this->sandboxDirectory($name).DIRECTORY_SEPARATOR.'server.log';

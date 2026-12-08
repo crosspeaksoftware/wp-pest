@@ -369,6 +369,8 @@ PHP;
         }
 
         $commands[] = $wp.' plugin activate plugin-under-test --allow-root';
+        // --hard writes Apache's .htaccess rules for the WordPress image.
+        $commands[] = $wp.' rewrite structure '.escapeshellarg($this->config->permalinkStructure()).' --hard --allow-root';
         $script = implode(' && ', $commands);
 
         return $this->compose($name, ['run', '--rm', 'wpcli', 'sh', '-lc', $script]);

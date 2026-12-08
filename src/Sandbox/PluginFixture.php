@@ -474,6 +474,7 @@ PHP;
         $state = hash('sha256', json_encode([
             'installation' => $installationState,
             'options' => $this->config->wordpressOptions(),
+            'permalink_structure' => $this->config->permalinkStructure(),
         ], JSON_THROW_ON_ERROR));
         $stateFile = $fixturePath.DIRECTORY_SEPARATOR.'.prepared';
         $installationStateFile = $fixturePath.DIRECTORY_SEPARATOR.'.prepared-plugins';
@@ -501,6 +502,7 @@ PHP;
         $plugins = var_export($pluginFiles, true);
         $options = var_export($this->config->wordpressOptions(), true);
         $activate = $this->config->activatePlugins() ? 'true' : 'false';
+        $permalinks = var_export($this->config->permalinkStructure(), true);
         $context = $this->config->wordpressContext() === 'admin' ? "define('WP_ADMIN', true);" : '';
         $contents = <<<PHP
 <?php
@@ -554,6 +556,9 @@ if ({$activate}) {
 foreach (\$GLOBALS['wp_pest_option_filters'] ?? [] as \$option => \$filter) {
     remove_filter('pre_option_'.\$option, \$filter);
 }
+
+update_option('permalink_structure', {$permalinks});
+delete_option('rewrite_rules');
 
 foreach ({$options} as \$option => \$value) {
     wp_cache_delete(\$option, 'options');

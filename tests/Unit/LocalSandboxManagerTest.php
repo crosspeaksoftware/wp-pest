@@ -73,6 +73,19 @@ it('names the failed step and the PHP error log when activation fails', function
     }
 });
 
+it('sets pretty permalinks after activating plugins', function (): void {
+    localSandboxWorkspace($this->workspace);
+    $process = new LocalSandboxRecordingProcess;
+    startLocalSandbox($this->workspace, $process);
+
+    $commands = array_map(static fn (array $command): string => implode(' ', array_slice($command, -3)), $process->commands);
+    $activation = array_search('activate akismet plugin-under-test', $commands, true);
+    $rewrite = array_search('rewrite structure /%postname%/', $commands, true);
+
+    expect($activation)->toBeInt()
+        ->and($rewrite)->toBe($activation + 1);
+});
+
 it('activates dependencies and the plugin under test in one WP-CLI call', function (): void {
     localSandboxWorkspace($this->workspace);
     $process = new LocalSandboxRecordingProcess;

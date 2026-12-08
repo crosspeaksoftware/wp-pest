@@ -25,6 +25,8 @@ final class ConfigLoader
                 'options' => [],
                 'context' => 'front',
                 'constants' => [],
+                // Browser URLs and get_permalink() match a typical production site.
+                'permalink_structure' => '/%postname%/',
             ],
             'plugin' => [
                 'path' => null,
@@ -274,6 +276,10 @@ final class ConfigLoader
                     $errors[] = 'wordpress.constants values must contain only finite scalars, null, or arrays.';
                 }
             }
+        }
+
+        if (! is_string($config['wordpress']['permalink_structure'] ?? null)) {
+            $errors[] = 'wordpress.permalink_structure must be a string; use "" for plain permalinks.';
         }
 
         if (! in_array($config['wordpress']['context'] ?? null, ['front', 'admin'], true)) {

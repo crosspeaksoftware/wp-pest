@@ -251,3 +251,14 @@ it('validates the database driver and mysql settings', function (): void {
         expect(fn () => (new ConfigLoader)->load($this->workspace))->toThrow(ValidationException::class, $message);
     }
 });
+
+it('defaults to pretty permalinks and accepts plain ones', function (): void {
+    expect((new ConfigLoader)->load($this->workspace)->permalinkStructure())->toBe('/%postname%/');
+
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['wordpress' => ['permalink_structure' => '']];");
+    expect((new ConfigLoader)->load($this->workspace)->permalinkStructure())->toBe('');
+
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['wordpress' => ['permalink_structure' => false]];");
+    expect(fn () => (new ConfigLoader)->load($this->workspace))
+        ->toThrow(ValidationException::class, 'wordpress.permalink_structure must be a string');
+});

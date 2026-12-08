@@ -131,6 +131,12 @@ final class Config
         return $this->get('wordpress.constants', []);
     }
 
+    /** The permalink structure for fixtures and sandboxes; "" means plain permalinks. */
+    public function permalinkStructure(): string
+    {
+        return (string) $this->get('wordpress.permalink_structure', '/%postname%/');
+    }
+
     public function wordpressContext(): string
     {
         return (string) $this->get('wordpress.context', 'front');
