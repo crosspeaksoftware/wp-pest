@@ -188,3 +188,34 @@ it('does not roll back an existing PDO transaction when starting isolation', fun
         }
     }
 });
+
+it('explains where it looked when WordPress cannot be booted for code tests', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['target' => 'site', 'tests' => ['code'], 'site' => ['path' => 'missing-wordpress']];");
+    $arguments = $_SERVER['argv'] ?? [];
+    $_SERVER['argv'] = ['pest', '--testsuite=Code'];
+
+    try {
+        $runtime = new WpPest((new ConfigLoader)->load($this->workspace), $this->workspace);
+
+        expect(fn () => $runtime->boot())->toThrow(
+            RuntimeException::class,
+            $this->workspace.'/missing-wordpress/wp-load.php does not exist',
+        );
+    } finally {
+        $_SERVER['argv'] = $arguments;
+    }
+});
+
+it('does not load WordPress when booting a browser-only run', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['target' => 'site', 'tests' => ['code', 'browser'], 'site' => ['url' => 'https://example.test', 'path' => 'missing-wordpress']];");
+    $arguments = $_SERVER['argv'] ?? [];
+    $_SERVER['argv'] = ['pest', 'tests/Browser'];
+
+    try {
+        (new WpPest((new ConfigLoader)->load($this->workspace), $this->workspace))->boot();
+    } finally {
+        $_SERVER['argv'] = $arguments;
+    }
+
+    expect(function_exists('wp_set_current_user'))->toBeFalse();
+});

@@ -12,10 +12,13 @@ use CrossPeak\WpPest\Sandbox\PluginFixture;
 use CrossPeak\WpPest\Sandbox\SandboxManager;
 use CrossPeak\WpPest\Support\SiteDetector;
 use PDO;
+use Pest\Browser\Configuration;
 use RuntimeException;
 
 final class WpPest
 {
+    private const BROWSER_TIMEOUT_MILLISECONDS = 60_000;
+
     private static ?self $instance = null;
 
     private ?string $managedBrowserUrl = null;
@@ -395,6 +398,31 @@ final class WpPest
         $version = $this->pluginVersion($slug);
 
         return $version !== null && $this->versionIs($version, $constraint);
+    }
+
+    /**
+     * Prepare the current Pest process; call it once from tests/Pest.php.
+     *
+     * Loads WordPress when Code tests are selected (Browser-only runs skip it)
+     * and gives Pest Browser a timeout that suits WordPress page loads. Call
+     * pest()->browser()->timeout() afterwards to choose a different timeout.
+     *
+     * @throws RuntimeException When Code tests are selected but WordPress cannot be loaded.
+     */
+    public function boot(): void
+    {
+        if ($this->hasBrowserTests() && function_exists('pest') && class_exists(Configuration::class)) {
+            \pest()->browser()->timeout(self::BROWSER_TIMEOUT_MILLISECONDS);
+        }
+
+        if (! $this->shouldBootstrapWordPress() || $this->bootstrapWordPress()) {
+            return;
+        }
+
+        $path = $this->wordpressPath();
+        throw new RuntimeException($path === null
+            ? 'wp-pest could not find WordPress for Code tests. Set site.path in tests/wp-pest.php or run Pest from the WordPress root.'
+            : "wp-pest could not load WordPress for Code tests: {$path}/wp-load.php does not exist.");
     }
 
     public function bootstrapWordPress(): bool

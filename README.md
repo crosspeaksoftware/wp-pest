@@ -69,8 +69,7 @@ WP_PEST_SANDBOX=docker vendor/bin/wp-pest run --tests=browser --matrix=<name>
 
 The local driver copies the cached WordPress fixture (and copies it again whenever the fixture changes), uses the configured database driver (SQLite by default, see [MySQL / MariaDB](#mysql--mariadb)), runs PHP's built-in server, and executes WP-CLI locally. Dependencies and the plugin under test are activated in a single WP-CLI call. PHP notices are written to `debug.log` in the sandbox directory instead of being displayed, because WordPress refuses plugin activations that print output. It requires PHP CLI, the SQLite extension (or `mysqli` for MySQL), WP-CLI, and the browser test dependencies. A project-local WP-CLI (`composer require --dev wp-cli/wp-cli-bundle`) is preferred over a global `wp` and runs with the PHP that runs Pest; `--allow-root` is added automatically when running as root, as CI containers often do. Set `sandbox.driver` to `local`, `docker`, or `auto` in `tests/wp-pest.php`; `WP_PEST_SANDBOX` takes precedence over that setting.
 
-The generated `tests/Pest.php` bootstraps WordPress before Code test files are discovered, while Browser-only runs skip the local WordPress fixture.
-It also increases Pest Browser's default wait timeout from five seconds to one minute.
+The generated `tests/Pest.php` calls `wp_pest()->boot()`, which loads WordPress before Code test files are discovered (Browser-only runs skip it) and raises Pest Browser's default wait timeout from five seconds to one minute. Call `pest()->browser()->timeout()` after it to pick another timeout. If WordPress cannot be found, `boot()` fails with the path it tried.
 The generated browser tests assert that the page source includes a document body and that there are no JavaScript errors.
 
 Browser tests for plugin targets can run WP-CLI inside the active matrix sandbox and capture its standard output. Pass each argument separately so commands and PHP snippets are escaped safely:
@@ -165,9 +164,11 @@ and `init` callbacks run at their expected times. Set `plugins.activate` to
 `false` to mark plugins active without invoking activation hooks.
 
 Generated Code suites extend `CrossPeak\WpPest\WordPressTestCase`. Existing suites
-can enable the same lifecycle in `tests/Pest.php`, alongside the WordPress bootstrap:
+can enable the same lifecycle in `tests/Pest.php`:
 
 ```php
+wp_pest()->boot();
+
 pest()->extend(\CrossPeak\WpPest\WordPressTestCase::class)->in('Code');
 ```
 
@@ -372,7 +373,7 @@ wp_pest()->wordpressVersionIs('>=6.9');
 wp_pest()->hasPlugin('gravityforms');
 wp_pest()->pluginVersion('gravityforms');
 wp_pest()->pluginVersionIs('gravityforms', '>=2.10.5');
-wp_pest()->bootstrapWordPress(); // manual fallback for custom runners
+wp_pest()->boot(); // once, in tests/Pest.php
 wp_pest()->factory()->user->create(['role' => 'editor']);
 wp_pest()->loginAsAdministrator();
 ```
