@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use CrossPeak\WpPest\Cli\Application;
 use CrossPeak\WpPest\Config\ConfigLoader;
+use CrossPeak\WpPest\Support\Process;
 use CrossPeak\WpPest\Support\ProcessRunner;
 
 it('initializes site mode by default', function (): void {
@@ -302,4 +303,51 @@ it('generates a plugin configuration that runs against a single environment', fu
     expect($config->matrixCombinations())->toHaveCount(1)
         ->and($config->dependencyPlugins())->toHaveCount(1)
         ->and($config->dependencyPlugins()[0]->slug())->toBe('woocommerce');
+});
+
+/** @return array{int, string} */
+function runDoctor(string $workspace, ProcessRunner $process): array
+{
+    $previous = getcwd();
+    chdir($workspace);
+    ob_start();
+
+    try {
+        $exitCode = (new Application($process))->run(['wp-pest', 'doctor']);
+    } finally {
+        $output = (string) ob_get_clean();
+        chdir($previous);
+    }
+
+    return [$exitCode, $output];
+}
+
+it('does not require Docker when browser tests use the local sandbox', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['target' => 'plugin', 'tests' => ['browser'], 'sandbox' => ['driver' => 'local']];");
+    mkdir($this->workspace.'/node_modules/.bin', 0775, true);
+    file_put_contents($this->workspace.'/node_modules/.bin/playwright', '');
+    mkdir($this->workspace.'/vendor/wp-cli/wp-cli/php', 0775, true);
+    file_put_contents($this->workspace.'/vendor/wp-cli/wp-cli/php/boot-fs.php', '<?php');
+    $process = new RecordingProcess;
+
+    [, $output] = runDoctor($this->workspace, $process);
+
+    expect($process->commands)->not->toContain(['docker', 'compose', 'version'])
+        ->and($output)->toContain('[ok] Playwright is installed.', '[ok] WP-CLI is available for the local browser sandbox.');
+});
+
+it('checks Docker Compose for Docker browser sandboxes', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['target' => 'plugin', 'tests' => ['browser'], 'sandbox' => ['driver' => 'docker']];");
+    $process = new RecordingProcess;
+
+    [$exitCode, $output] = runDoctor($this->workspace, $process);
+
+    expect($exitCode)->toBe(1)
+        ->and($process->commands)->toContain(['docker', 'compose', 'version'])
+        ->and($output)->not->toContain('WP-CLI');
+});
+
+it('reports a missing executable without PHP warnings', function (): void {
+    expect(fn () => (new Process)->capture(['wp-pest-command-that-does-not-exist']))
+        ->toThrow(RuntimeException::class);
 });

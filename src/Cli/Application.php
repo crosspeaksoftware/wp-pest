@@ -9,6 +9,7 @@ use CrossPeak\WpPest\Config\ConfigLoader;
 use CrossPeak\WpPest\Config\ValidationException;
 use CrossPeak\WpPest\Matrix\MatrixCombination;
 use CrossPeak\WpPest\Sandbox\DockerCompose;
+use CrossPeak\WpPest\Sandbox\MysqlDatabase;
 use CrossPeak\WpPest\Sandbox\PluginFixture;
 use CrossPeak\WpPest\Sandbox\SandboxManager;
 use CrossPeak\WpPest\Support\Process;
@@ -98,6 +99,7 @@ final class Application
     {
         $config = (new ConfigLoader)->load($workingDirectory);
         $errors = [];
+        $passed = ['Configuration in tests/wp-pest.php is valid.'];
 
         if ($config->target() === 'site' && $config->hasCodeTests() && (new SiteDetector)->detect($config->sitePath() ?? $workingDirectory) === null) {
             $errors[] = 'Unable to locate wp-load.php for site code tests.';
@@ -107,41 +109,81 @@ final class Application
             $errors[] = 'plugin.path does not exist or is not a directory.';
         }
 
+        $browserEntries = [];
         $hasBrowserTests = $config->hasBrowserTests();
         if ($config->target() === 'plugin') {
-            $hasBrowserTests = array_filter(
+            $browserEntries = array_values(array_filter(
                 $config->matrixCombinations(),
                 static fn (MatrixCombination $combination): bool => in_array('browser', $combination->tests(), true),
-            ) !== [];
+            ));
+            $hasBrowserTests = $browserEntries !== [];
         }
 
-        if ($hasBrowserTests && ! $this->commandExists('node')) {
-            $errors[] = 'node is required for Pest browser testing.';
+        if ($hasBrowserTests) {
+            if (! $this->commandExists('node')) {
+                $errors[] = 'node is required for Pest browser testing.';
+            }
+
+            if (! function_exists('socket_create_listen')) {
+                $errors[] = $this->socketsExtensionMessage();
+            }
+
+            if (is_file($workingDirectory.'/node_modules/.bin/playwright')) {
+                $passed[] = 'Playwright is installed.';
+            } else {
+                $errors[] = 'Playwright is not installed. Run `npm install --save-dev playwright && npx playwright install chromium`.';
+            }
         }
 
-        if ($hasBrowserTests && ! function_exists('socket_create_listen')) {
-            $errors[] = $this->socketsExtensionMessage();
-        }
+        // Only check the tools of the sandbox drivers that will actually run.
+        $manager = new SandboxManager($config, $workingDirectory, $this->process);
+        $drivers = array_values(array_unique(array_map(
+            static fn (MatrixCombination $combination): string => $manager->driver($combination->name()),
+            $browserEntries,
+        )));
 
-        if ($config->target() === 'plugin' && $hasBrowserTests) {
+        if (in_array('docker', $drivers, true)) {
             try {
                 DockerCompose::command($this->process);
+                $passed[] = 'Docker Compose is available for Docker browser sandboxes.';
             } catch (ValidationException $exception) {
                 $errors = [...$errors, ...$exception->errors()];
             }
         }
 
-        if ($errors !== []) {
-            foreach ($errors as $error) {
-                fwrite(STDERR, "[fail] {$error}\n");
+        if (in_array('local', $drivers, true)) {
+            if (is_file($workingDirectory.'/vendor/wp-cli/wp-cli/php/boot-fs.php') || $this->commandExists('wp')) {
+                $passed[] = 'WP-CLI is available for the local browser sandbox.';
+            } else {
+                $errors[] = 'WP-CLI is required for the local browser sandbox. Run `composer require --dev wp-cli/wp-cli-bundle` or install `wp` globally.';
             }
-
-            return 1;
         }
 
-        echo "wp-pest configuration looks valid.\n";
+        if ($config->target() === 'plugin' && $config->databaseDriver() === 'mysql') {
+            $database = $config->mysqlDatabase();
+            if (! extension_loaded('mysqli')) {
+                $errors[] = 'The mysqli extension is required for database.driver mysql.';
+            } else {
+                $script = tempnam(sys_get_temp_dir(), 'wp-pest-doctor-');
+                $exitCode = $this->process->run([PHP_BINARY, MysqlDatabase::writeScript((string) $script, $database), 'check'], $workingDirectory);
+                @unlink((string) $script);
+                if ($exitCode === 0 || $exitCode === 3) {
+                    $passed[] = "MySQL database {$database['name']} on {$database['host']} is reachable.";
+                } else {
+                    $errors[] = "Could not connect to MySQL database {$database['name']} on {$database['host']} as {$database['user']} (database.mysql / WP_PEST_DB_*).";
+                }
+            }
+        }
 
-        return 0;
+        foreach ($passed as $message) {
+            echo "[ok] {$message}\n";
+        }
+
+        foreach ($errors as $error) {
+            fwrite(STDERR, "[fail] {$error}\n");
+        }
+
+        return $errors === [] ? 0 : 1;
     }
 
     /**
