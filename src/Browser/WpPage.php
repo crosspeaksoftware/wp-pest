@@ -16,7 +16,7 @@ use Closure;
  * @method self assertPathBeginsWith(string $path)
  * @method self assertSee(string $text)
  * @method self assertSourceHas(string $source)
- * @method self click(string $selector, array<string, mixed> $options = [])
+ * @method self click(string $selectorOrText, array<string, mixed>|null $options = null)
  * @method self fill(string $selector, string $value)
  */
 final class WpPage
@@ -92,35 +92,6 @@ final class WpPage
     public function url(): string
     {
         return $this->page->url();
-    }
-
-    /**
-     * Click an element, using Pest Browser's default behavior unless options
-     * are explicitly provided.
-     *
-     * @param  array<string, mixed>  $options
-     */
-    public function click(string $selector, array $options = []): self
-    {
-        if (method_exists($this->page, 'page')) {
-            $page = $this->page->page();
-
-            if (is_object($page) && method_exists($page, 'locator')) {
-                $page->locator($selector)->click($options);
-
-                return $this;
-            }
-        }
-
-        // Keep support for simple wrappers and test doubles that don't expose
-        // Pest Browser's underlying Playwright page.
-        if ($options !== []) {
-            throw new \InvalidArgumentException('Click options require access to Pest Browser\'s underlying Playwright page.');
-        }
-
-        $this->page->click($selector);
-
-        return $this;
     }
 
     /** @param array<int, mixed> $arguments */

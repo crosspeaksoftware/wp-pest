@@ -9,11 +9,11 @@
   },
   "require-dev": {
     "laravel/pint": "^1.29",
-    "pestphp/pest-plugin-browser": "^5.2",
+    "pestphp/pest-plugin-browser": "^5.3",
     "phpstan/phpstan": "^2.1"
   },
   "suggest": {
-    "pestphp/pest-plugin-browser": "Required when running browser tests."
+    "pestphp/pest-plugin-browser": "Required when running browser tests (^5.3)."
   },
   "autoload": {
     "psr-4": {
