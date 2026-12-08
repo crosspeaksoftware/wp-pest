@@ -20,9 +20,22 @@ That supports these common runs:
 
 ```bash
 composer require --dev crosspeak/wp-pest
-composer require --dev pestphp/pest-plugin-browser # for browser tests
-vendor/bin/wp-pest init
+vendor/bin/wp-pest init --target=plugin   # or --target=site for a full WordPress site
+vendor/bin/pest
 ```
+
+Browser tests need a few more pieces. Pest Browser drives Chromium through
+Playwright (a Node package), and the local sandbox installs WordPress with WP-CLI:
+
+```bash
+composer require --dev pestphp/pest-plugin-browser wp-cli/wp-cli-bundle
+npm install --save-dev playwright
+npx playwright install chromium
+vendor/bin/wp-pest doctor   # checks PHP's sockets extension, Playwright, WP-CLI and the database
+```
+
+Use `wp-cli/wp-cli-bundle` 3.x or later: 2.x conflicts with the Symfony Process
+version that Pest requires.
 
 By default, `init` creates a site-mode config for a full WordPress site. You can also be explicit:
 
@@ -177,7 +190,7 @@ loginAsAdmin()->navigate('/wp-admin/plugins.php')->assertSee('Plugins');
 
 Browser tests are not wrapped in a database transaction: the site runs in a separate process. Records created with `wpEval()` or `wpCreateUser()` persist until the sandbox is reset at the start of the next run, so give them unique names or look them up instead of assuming an empty site.
 
-For plugin Code tests, the first run creates a real WordPress fixture under `<system-temp>/wp-pest-<project-hash>/fixtures`, backed by the WordPress SQLite integration so no external database service is required. Fixtures are cached separately for each project outside the plugin source tree, so symlinked plugins cannot cause WordPress to misidentify dependency paths. System temporary-directory cleanup may evict this cache; the next run recreates it. Existing `.wp-pest/fixtures` directories are no longer used and may be removed. The fixture installs Twenty Twenty-Five from WordPress.org as its default theme, WordPress is installed, and the plugin under test is loaded before the Code suite runs.
+For plugin Code tests, the first run creates a real WordPress fixture under `<system-temp>/wp-pest-<project-hash>/fixtures`, backed by the WordPress SQLite integration so no external database service is required. Fixtures are cached separately for each project outside the plugin source tree, so symlinked plugins cannot cause WordPress to misidentify dependency paths. System temporary-directory cleanup may evict this cache; the next run recreates it. The fixture installs Twenty Twenty-Five from WordPress.org as its default theme, WordPress is installed, and the plugin under test is loaded before the Code suite runs.
 
 Dependency plugins and the plugin under test are activated while the fixture is
 prepared, then the fixture completes one normal WordPress request so deferred
@@ -730,3 +743,154 @@ verify any plugin-specific service or feature initialization.
 - `WP_PEST_MATRIX`
 - `WP_PEST_DB_DRIVER`, `WP_PEST_DB_HOST`, `WP_PEST_DB_NAME`, `WP_PEST_DB_USER`, `WP_PEST_DB_PASSWORD`, `WP_PEST_DB_PREFIX`
 - `WP_PEST_BROWSER_HOST` (host used to reach a plugin browser sandbox; defaults to `127.0.0.1`)
+
+### GitLab CI with MariaDB
+
+Run Code and Browser tests against a MariaDB service; local runs keep SQLite
+because the `WP_PEST_DB_*` variables only exist in CI:
+
+```yaml
+test:
+  image: your-php-image-with-node   # PHP with the sockets and mysqli extensions, plus Node
+  services:
+    - name: mariadb:11
+      alias: mariadb
+  variables:
+    MARIADB_DATABASE: wordpress
+    MARIADB_USER: wordpress
+    MARIADB_PASSWORD: secret
+    MARIADB_ROOT_PASSWORD: secret
+    WP_PEST_DB_DRIVER: mysql
+    WP_PEST_DB_HOST: mariadb
+    WP_PEST_DB_NAME: wordpress
+    WP_PEST_DB_USER: wordpress
+    WP_PEST_DB_PASSWORD: secret
+  script:
+    - composer install
+    - npm ci
+    - npx playwright install --with-deps chromium   # --with-deps needs a Debian/Ubuntu image
+    - vendor/bin/pest
+  artifacts:
+    when: on_failure
+    paths:
+      - tests/Browser/Screenshots/
+      - .wp-pest/sandboxes/*/debug.log
+      - .wp-pest/sandboxes/*/server.log
+```
+
+`--allow-root` is added to WP-CLI automatically when the job runs as root. Code
+tests and the browser sandbox share the database but use separate table prefixes.
+
+### GitHub Actions with MySQL
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: wordpress
+          MYSQL_ROOT_PASSWORD: secret
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
+    env:
+      WP_PEST_DB_DRIVER: mysql
+      WP_PEST_DB_HOST: 127.0.0.1:3306
+      WP_PEST_DB_NAME: wordpress
+      WP_PEST_DB_USER: root
+      WP_PEST_DB_PASSWORD: secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: sockets, mysqli, pdo_sqlite
+      - run: composer install
+      - run: npm ci && npx playwright install --with-deps chromium
+      - run: vendor/bin/pest
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-failures
+          path: |
+            tests/Browser/Screenshots/
+            .wp-pest/sandboxes/*/*.log
+```
+
+## Recipe: WooCommerce
+
+WooCommerce changes several things on activation that get in the way of tests.
+These options keep a fresh store usable:
+
+```php
+'wordpress' => [
+    'options' => [
+        // Do not redirect administrators to the onboarding wizard.
+        'woocommerce_onboarding_profile' => ['skipped' => true],
+        // Do not show "coming soon" to logged-out shoppers.
+        'woocommerce_coming_soon' => 'no',
+        // WooCommerce resets checkout field visibility unless all three are set.
+        'woocommerce_checkout_company_field' => 'optional',
+        'woocommerce_checkout_phone_field' => 'optional',
+        'woocommerce_checkout_address_2_field' => 'optional',
+    ],
+],
+'plugins' => [
+    'dependencies' => ['woocommerce'],
+],
+```
+
+Other things to know when testing a store in the browser:
+
+- Customers are redirected away from `wp-admin` after `loginAs()`. Assert on the
+  account page content rather than a `/wp-admin` path.
+- The sandbox uses plain permalinks until a test changes them, so page paths look
+  like `/?page_id=10`. Set a permalink structure with `wpEval()` before visiting
+  pretty URLs.
+- The default Checkout page uses the Checkout block. Plugins that hook the classic
+  checkout form need a page containing the `[woocommerce_checkout]` shortcode.
+- Shipping fields only appear on checkout when a shipping method is available, for
+  example a flat rate method on the "rest of the world" zone (zone 0).
+
+Seed these once per run from a browser test helper:
+
+```php
+use function CrossPeak\WpPest\wpEval;
+
+function seed_store(): void
+{
+    static $seeded = false;
+    if ($seeded) {
+        return;
+    }
+
+    wpEval(<<<'PHP'
+        update_option('permalink_structure', '/%postname%/');
+        flush_rewrite_rules();
+        wp_update_post([
+            'ID' => wc_get_page_id('checkout'),
+            'post_content' => '<!-- wp:shortcode -->[woocommerce_checkout]<!-- /wp:shortcode -->',
+        ]);
+        $zone = new WC_Shipping_Zone(0);
+        if (! $zone->get_shipping_methods()) {
+            $zone->add_shipping_method('flat_rate');
+        }
+        PHP);
+    $seeded = true;
+}
+```
+
+## Troubleshooting
+
+| Symptom | Where to look |
+| --- | --- |
+| A browser assertion fails | `tests/Browser/Screenshots/<test name>.png` shows the page at the moment of failure. |
+| The page shows a PHP error, or a plugin did nothing | `.wp-pest/sandboxes/<matrix>/debug.log` receives PHP notices and errors from the browser sandbox. |
+| Requests fail or the server never starts | `.wp-pest/sandboxes/<matrix>/server.log` is the PHP built-in server's log. |
+| A click on a delete or reset link does nothing | Pest Browser dismisses `confirm()` dialogs; call `acceptDialogs()` on the page first. |
+| An admin page shows a plugin's setup wizard | Set the plugin's "wizard completed" option under `wordpress.options`, as in the WooCommerce recipe. |
+| Browser tests see records from an earlier test | Browser tests are not isolated by transactions; give seeded records unique names. |
+| `socket_create_listen()` is unavailable | Enable PHP's `sockets` extension for the PHP that runs Pest. Code-only runs do not need it. |
+| Setup fails on the first run | Run `vendor/bin/wp-pest doctor`; it checks the tools and database your configuration needs. |
