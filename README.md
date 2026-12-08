@@ -99,7 +99,7 @@ This is useful for seeding browser fixtures and inspecting raw WordPress or plug
 For browser tests, wp-pest also provides namespaced helpers for the common sandbox operations:
 
 ```php
-use function CrossPeak\WpPest\{loginAsAdmin, wpEval};
+use function CrossPeak\WpPest\{actingAsAdmin, wpEval};
 
 $form = wpEval(<<<'PHP'
 $form_id = GFAPI::add_form(['title' => 'Test Form']);
@@ -114,7 +114,7 @@ return ['form_id' => $form_id, 'path' => wp_make_link_relative(get_permalink($pa
 PHP);
 
 visit($form['path'])->assertSee('Test Form');
-loginAsAdmin()->navigate('/wp-admin/plugins.php')->assertSee('Plugins');
+actingAsAdmin()->navigate('/wp-admin/plugins.php')->assertSee('Plugins');
 ```
 
 Pass data separately from PHP source; it is exposed as `$args` inside the sandbox:
@@ -170,21 +170,20 @@ returned result. Existing single-argument `wpEval($code)` calls remain supported
 ### Browser helpers
 
 ```php
-use function CrossPeak\WpPest\{loginAs, loginAsAdmin, wpCreateUser};
+use function CrossPeak\WpPest\{actingAs, actingAsAdmin, wpCreateUser};
 
 $customer = wpCreateUser('customer', ['first_name' => 'Ada', 'meta' => ['billing_city' => 'Boston']]);
 
-loginAs($customer['login'])          // wp-login.php; the default password is "password"
+actingAs($customer)                  // logs in through wp-login.php
     ->navigate('/my-account/')
     ->acceptDialogs()                // confirm() returns true from here on
     ->click('.delete-address')
     ->assertSee('Address deleted');
 
-loginAsAdmin()->navigate('/wp-admin/plugins.php')->assertSee('Plugins');
+actingAsAdmin()->navigate('/wp-admin/plugins.php')->assertSee('Plugins');
 ```
 
-- `loginAs($login, $password = 'password')` logs in through `wp-login.php` and returns the page WordPress redirected to, wrapped so relative paths resolve against the sandbox.
-- `loginAsAdmin()` logs in as the seeded `admin` / `password` account and checks that the dashboard loaded.
+- The `actingAs*()` helpers are the same functions Code tests use (see [Authentication](#authentication)). In a Browser test they log in through `wp-login.php` and return the page WordPress redirected to, wrapped so relative paths resolve against the sandbox.
 - `wpCreateUser($role, $data)` creates a user in the sandbox and returns its `id`, `login`, `password` and `email`. `$data` accepts `wp_insert_user()` fields plus a `meta` array.
 - `acceptDialogs()` makes `confirm()` return true, `prompt()` return its default and `alert()` return immediately, on the current page and on every page loaded later. Pest Browser dismisses dialogs, so "Are you sure?" actions are silently cancelled without it.
 
@@ -411,7 +410,7 @@ wp_pest()->pluginVersion('gravityforms');
 wp_pest()->pluginVersionIs('gravityforms', '>=2.10.5');
 wp_pest()->boot(); // once, in tests/Pest.php
 wp_pest()->factory()->user->create(['role' => 'editor']);
-wp_pest()->actingAsAdministrator(); // Code tests
+wp_pest()->actingAsAdmin();
 ```
 
 Plugin fixtures can enforce WordPress options before the test process loads its
@@ -430,13 +429,11 @@ or a previous test changes an option value:
 The same code-test helpers are available as namespaced functions:
 
 ```php
-use function CrossPeak\WpPest\{actingAsAdministrator, factory};
+use function CrossPeak\WpPest\{actingAsAdmin, factory};
 
 $customerId = factory()->user->create(['role' => 'customer']);
-$administratorId = actingAsAdministrator();
+$administratorId = actingAsAdmin();
 ```
-
-For Pest-style helpers, import `CrossPeak\WpPest\loginAsAdmin` and `CrossPeak\WpPest\wpEval` as shown above.
 
 These Boolean helpers make version- or dependency-specific skips straightforward:
 
@@ -466,7 +463,7 @@ $tagId = factory()->term->create(['taxonomy' => 'post_tag', 'name' => 'Encrypted
 $user = factory()->user->createAndGet(['role' => 'editor']);
 $attachmentId = factory()->attachment->create(['post_parent' => $post->ID]);
 
-actingAs($user); // Accepts an existing WP_User or user ID.
+actingAs($user); // Accepts a user ID, login, WP_User, or wpCreateUser() result.
 actingAsRole('subscriber'); // Creates a new user with an installed role.
 actingAsGuest();
 ```
@@ -492,12 +489,26 @@ cleanup before the database rollback so uploaded files and generated image sizes
 are deleted too. Database transactions alone cannot remove files. Creating an
 attachment with `create()` only makes a record and does not copy a file.
 
-Use `actingAs()`, `actingAsRole()`, and `actingAsGuest()` for Code tests. The existing
-`actingAsAdministrator()` still reuses a seeded administrator or creates one; an
-account merely named `admin` is never treated as privileged without that role.
-Browser tests use the `loginAs*()` helpers instead (see [Browser helpers](#browser-helpers)).
-Code-test users and factories operate in Pest's process, not the separate browser
-sandbox.
+### Authentication
+
+The same four helpers work in Code and Browser tests. wp-pest picks the behaviour
+from where the calling test lives (`tests/Code` or `tests/Browser`, the same
+detection `requireEnvironment()` uses):
+
+| Helper | Code test | Browser test |
+| --- | --- | --- |
+| `actingAs($user)` | Sets the current user; returns its ID. | Logs in through `wp-login.php`; returns the page. |
+| `actingAsRole($role)` | Creates a user with the role and sets it. | Creates the user in the sandbox and logs in. |
+| `actingAsAdmin()` | Reuses the seeded `admin` if it is still an administrator, otherwise creates one. | Logs in as `admin` / `password` and checks the dashboard loaded. |
+| `actingAsGuest()` | Clears the current user; returns 0. | Opens the home page in a new, logged-out session. |
+
+`actingAs()` accepts a user ID, login, `WP_User`, or the array `wpCreateUser()`
+returns. Browser logins use that array's password, otherwise `password`, which is
+the default for `wpCreateUser()` and the seeded admin. Because the return type is
+`int|WpPage`, static analysers may ask you to narrow it before chaining browser
+calls. Code-test users and factories live in Pest's process, browser users in the
+sandbox: create users with `factory()` in Code tests and `wpCreateUser()` in
+Browser tests.
 
 ### Expectations
 
@@ -515,9 +526,9 @@ Tests can use screens, templates, menus, and the base list table without manuall
 requiring admin include files.
 
 ```php
-use function CrossPeak\WpPest\{actingAsAdministrator, captureOutput, onAdminScreen};
+use function CrossPeak\WpPest\{actingAsAdmin, captureOutput, onAdminScreen};
 
-actingAsAdministrator();
+actingAsAdmin();
 onAdminScreen('dashboard'); // Lasts until WordPressTestCase restores state.
 $html = captureOutput(fn () => render_my_settings_page());
 expect($html)->toContain('Settings');
@@ -844,7 +855,7 @@ These options keep a fresh store usable:
 
 Other things to know when testing a store in the browser:
 
-- Customers are redirected away from `wp-admin` after `loginAs()`. Assert on the
+- Customers are redirected away from `wp-admin` after `actingAs()`. Assert on the
   account page content rather than a `/wp-admin` path.
 - The sandbox uses plain permalinks until a test changes them, so page paths look
   like `/?page_id=10`. Set a permalink structure with `wpEval()` before visiting

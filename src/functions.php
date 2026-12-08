@@ -13,7 +13,6 @@ use CrossPeak\WpPest\Runtime\SandboxEvaluator;
 use CrossPeak\WpPest\Runtime\ScopedFilter;
 use JsonException;
 use LogicException;
-use Pest\Browser\Configuration;
 use RuntimeException;
 
 /**
@@ -52,57 +51,11 @@ function wpEvalFile(string $path, array $arguments = []): mixed
 }
 
 /**
- * Log in to the active browser sandbox through wp-login.php as any user.
- *
- * Users created with wpCreateUser() share the default password. The returned
- * page is wherever WordPress redirected after login (for example the
- * dashboard, or a plugin's account page for customers).
- *
- * @return WpPage The Pest Browser page, allowing further chained interactions.
- *
- * @throws LogicException When Pest Browser or a plugin browser sandbox is unavailable.
- */
-function loginAs(string $login, string $password = 'password'): WpPage
-{
-    if (! class_exists(Configuration::class)) {
-        throw new LogicException('loginAs() requires pestphp/pest-plugin-browser.');
-    }
-
-    $runtime = wp_pest();
-
-    if ($runtime->target() !== 'plugin') {
-        throw new LogicException('loginAs() is only available for wp-pest plugin browser sandboxes.');
-    }
-
-    $visit = 'visit';
-
-    return (new WpPage(
-        $visit($runtime->urlFor('/wp-login.php')),
-        static fn (string $path): string => wp_pest()->urlFor($path),
-    ))
-        ->fill('#user_login', $login)
-        ->fill('#user_pass', $password)
-        ->click('#wp-submit')
-        ->waitForNavigationAwayFrom('/wp-login.php');
-}
-
-/**
- * Log in to the active browser sandbox as its seeded administrator (admin / password).
- *
- * @return WpPage The dashboard page, allowing further chained interactions.
- */
-function loginAsAdmin(): WpPage
-{
-    return loginAs('admin')
-        ->assertPathBeginsWith('/wp-admin')
-        ->assertSee('Dashboard');
-}
-
-/**
  * Create a user in the active browser sandbox and return its credentials.
  *
- * The password defaults to "password", matching loginAs(). Additional
- * wp_insert_user() fields and user meta (under "meta") may be supplied.
+ * The password defaults to "password". Pass the result to actingAs() to log in
+ * as the user. Additional wp_insert_user() fields and user meta (under "meta")
+ * may be supplied.
  *
  * @param  array<string, mixed>  $data
  * @return array{id: int, login: string, password: string, email: string}
@@ -111,6 +64,9 @@ function wpCreateUser(string $role = 'subscriber', array $data = []): array
 {
     /** @var array{id: int, login: string, password: string, email: string} */
     return wpEval(<<<'PHP'
+        if (get_role($args['role']) === null) {
+            throw new InvalidArgumentException('Unknown WordPress role: '.$args['role']);
+        }
         $meta = $args['data']['meta'] ?? [];
         unset($args['data']['meta']);
         $login = $args['data']['user_login'] ?? 'user_'.wp_generate_password(8, false);
@@ -141,11 +97,12 @@ function factory(): Factory
 }
 
 /**
- * Create and authenticate an administrator for a code test.
+ * Act as an administrator: the current user in a code test, a dashboard login
+ * (admin / password) in a browser test.
  */
-function actingAsAdministrator(): int
+function actingAsAdmin(): int|WpPage
 {
-    return wp_pest()->actingAsAdministrator();
+    return wp_pest()->actingAsAdmin();
 }
 
 /** Capture printed output, closing any buffers opened by the callback on failure. */
@@ -192,22 +149,27 @@ function captureAjax(callable $callback): AjaxResponse
     return ResponseCapture::ajax($callback);
 }
 
-/** Authenticate an existing user in the code-test process. */
-function actingAs(int|object $user): int
+/**
+ * Act as an existing user. Code tests set the current user and return its ID;
+ * browser tests log in through wp-login.php and return the page.
+ *
+ * @param  int|string|object|array{id?: int, login?: string, password?: string}  $user  ID, login, WP_User, or a wpCreateUser() result.
+ */
+function actingAs(int|string|object|array $user): int|WpPage
 {
     return wp_pest()->actingAs($user);
 }
 
-/** Create and authenticate a user with an installed WordPress role. */
-function actingAsRole(string $role): int
+/** Create a user with an installed role and act as it (see actingAs()). */
+function actingAsRole(string $role): int|WpPage
 {
     return wp_pest()->actingAsRole($role);
 }
 
-/** Clear the current code-test user. */
-function actingAsGuest(): void
+/** Act as a visitor: no current user in a code test, a logged-out browser session in a browser test. */
+function actingAsGuest(): int|WpPage
 {
-    wp_pest()->actingAsGuest();
+    return wp_pest()->actingAsGuest();
 }
 
 /** Restore a hook's original callbacks immediately after the callback, including on failure. */
