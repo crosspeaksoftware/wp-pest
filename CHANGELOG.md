@@ -5,7 +5,7 @@ All notable changes to wp-pest are documented here. The format is based on
 minor releases may contain breaking changes, which are listed under
 "Upgrade notes".
 
-## [0.6.0] - Unreleased
+## [0.6.0] - 2026-12-10
 
 ### Added
 
@@ -237,7 +237,7 @@ minor releases may contain breaking changes, which are listed under
 
 First alpha release.
 
-[0.6.0]: https://codeberg.org/crosspeak/wp-pest/compare/0.5.1...HEAD
+[0.6.0]: https://codeberg.org/crosspeak/wp-pest/compare/0.5.1...0.6.0
 [0.5.1]: https://codeberg.org/crosspeak/wp-pest/compare/0.5.0...0.5.1
 [0.5.0]: https://codeberg.org/crosspeak/wp-pest/compare/0.4.0...0.5.0
 [0.4.0]: https://codeberg.org/crosspeak/wp-pest/compare/0.3.2...0.4.0
