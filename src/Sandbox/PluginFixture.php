@@ -9,6 +9,7 @@ use CrossPeak\WpPest\Config\ValidationException;
 use CrossPeak\WpPest\Runtime\Constants;
 use CrossPeak\WpPest\Support\Process;
 use CrossPeak\WpPest\Support\ProcessRunner;
+use CrossPeak\WpPest\Support\Progress;
 
 final class PluginFixture
 {
@@ -131,10 +132,19 @@ final class PluginFixture
         $sqlitePath = $wordpressPath.DIRECTORY_SEPARATOR.'wp-content'.DIRECTORY_SEPARATOR.'plugins'.DIRECTORY_SEPARATOR.'sqlite-database-integration'.DIRECTORY_SEPARATOR.'db.copy';
 
         $exitCode = 0;
+        $packages = implode(', ', array_map(
+            static fn (string $package, string $version): string => basename($package).' '.$version,
+            array_keys($requirements),
+            $requirements,
+        ));
         if ($composerChanged && is_file($path.DIRECTORY_SEPARATOR.'composer.lock')) {
-            $exitCode = $this->process->run(['composer', 'update', '--no-interaction'], $path, true);
+            $started = Progress::step("Updating the WordPress fixture with Composer ({$packages}) in {$path}");
+            $exitCode = $this->process->run(['composer', 'update', '--no-interaction', '--no-progress'], $path, true);
+            Progress::done('WordPress fixture updated', $started);
         } elseif (! is_file($wordpressPath.DIRECTORY_SEPARATOR.'wp-load.php') || (! $this->usesMysql() && ! is_file($sqlitePath))) {
-            $exitCode = $this->process->run(['composer', 'install'], $path, true);
+            $started = Progress::step("Downloading WordPress and plugins with Composer ({$packages}) into {$path}; later runs reuse this cache");
+            $exitCode = $this->process->run(['composer', 'install', '--no-interaction', '--no-progress'], $path, true);
+            Progress::done('WordPress downloaded', $started);
         }
 
         if ($exitCode !== 0) {
@@ -317,83 +327,6 @@ PHP;
     }
 
     /**
-     * Write a dependency-free helper that checks or resets the MySQL database.
-     *
-     * `php database.php check` creates the database when it is missing and exits
-     * 0 when WordPress is installed in it, 3 when it is not, and 1 on connection
-     * errors. `php database.php reset` drops every table using the table prefix.
-     */
-    private function mysqlDatabaseScript(string $fixturePath): string
-    {
-        $script = $fixturePath.DIRECTORY_SEPARATOR.'database.php';
-        $contents = <<<'PHP'
-<?php
-
-$database = WP_PEST_DATABASE_SETTINGS;
-$action = $argv[1] ?? 'check';
-
-if (! extension_loaded('mysqli')) {
-    fwrite(STDERR, "wp-pest: the mysqli extension is required for the mysql database driver.\n");
-    exit(1);
-}
-
-// Accept the same DB_HOST forms as WordPress: host, host:port, host:/socket.
-$host = $database['host'];
-$port = null;
-$socket = null;
-if (preg_match('/^(.*?):(\/.+)$/', $host, $matches) === 1) {
-    [$host, $socket] = [$matches[1] !== '' ? $matches[1] : 'localhost', $matches[2]];
-} elseif (preg_match('/^(.*):(\d+)$/', $host, $matches) === 1) {
-    [$host, $port] = [$matches[1], (int) $matches[2]];
-}
-
-mysqli_report(MYSQLI_REPORT_OFF);
-$connection = mysqli_init();
-if (! @$connection->real_connect($host, $database['user'], $database['password'], null, $port, $socket)) {
-    fwrite(STDERR, "wp-pest: could not connect to MySQL at {$database['host']} as {$database['user']}: ".mysqli_connect_error()."\n");
-    exit(1);
-}
-
-if (! @$connection->select_db($database['name'])) {
-    $name = '`'.str_replace('`', '``', $database['name']).'`';
-    $connection->query("CREATE DATABASE IF NOT EXISTS {$name} CHARACTER SET ".$connection->real_escape_string($database['charset']));
-    if (! @$connection->select_db($database['name'])) {
-        fwrite(STDERR, "wp-pest: database {$database['name']} does not exist and could not be created: {$connection->error}\n");
-        exit(1);
-    }
-}
-
-$tables = [];
-$result = $connection->query('SHOW TABLES');
-while ($result && ($row = $result->fetch_row())) {
-    if (str_starts_with($row[0], $database['prefix'])) {
-        $tables[] = $row[0];
-    }
-}
-
-if ($action === 'reset') {
-    $connection->query('SET FOREIGN_KEY_CHECKS = 0');
-    foreach ($tables as $table) {
-        if (! $connection->query('DROP TABLE `'.str_replace('`', '``', $table).'`')) {
-            fwrite(STDERR, "wp-pest: could not drop {$table}: {$connection->error}\n");
-            exit(1);
-        }
-    }
-
-    exit(0);
-}
-
-exit(in_array($database['prefix'].'options', $tables, true) ? 0 : 3);
-PHP;
-
-        $contents = str_replace('WP_PEST_DATABASE_SETTINGS', var_export($this->config->mysqlDatabase(), true), $contents);
-        file_put_contents($script, $contents.PHP_EOL);
-        chmod($script, 0600);
-
-        return $script;
-    }
-
-    /**
      * @return bool Whether WordPress is installed in the fixture's database.
      */
     private function databaseInstalled(string $fixturePath, string $wordpressPath): bool
@@ -402,7 +335,7 @@ PHP;
             return is_file($this->sqliteDatabase($wordpressPath));
         }
 
-        $exitCode = $this->process->run([PHP_BINARY, $this->mysqlDatabaseScript($fixturePath), 'check'], $fixturePath, true);
+        $exitCode = $this->process->run([PHP_BINARY, MysqlDatabase::writeScript($fixturePath.DIRECTORY_SEPARATOR.'database.php', $this->config->mysqlDatabase()), 'check'], $fixturePath, true);
         if ($exitCode !== 0 && $exitCode !== 3) {
             throw new ValidationException(['Could not connect to the MySQL database configured in database.mysql.']);
         }
@@ -413,7 +346,7 @@ PHP;
     private function resetDatabase(string $fixturePath, string $wordpressPath): void
     {
         if ($this->usesMysql()) {
-            if ($this->process->run([PHP_BINARY, $this->mysqlDatabaseScript($fixturePath), 'reset'], $fixturePath, true) !== 0) {
+            if ($this->process->run([PHP_BINARY, MysqlDatabase::writeScript($fixturePath.DIRECTORY_SEPARATOR.'database.php', $this->config->mysqlDatabase()), 'reset'], $fixturePath, true) !== 0) {
                 throw new ValidationException(['Could not reset the MySQL database configured in database.mysql.']);
             }
 
@@ -541,6 +474,7 @@ PHP;
         $state = hash('sha256', json_encode([
             'installation' => $installationState,
             'options' => $this->config->wordpressOptions(),
+            'permalink_structure' => $this->config->permalinkStructure(),
         ], JSON_THROW_ON_ERROR));
         $stateFile = $fixturePath.DIRECTORY_SEPARATOR.'.prepared';
         $installationStateFile = $fixturePath.DIRECTORY_SEPARATOR.'.prepared-plugins';
@@ -561,11 +495,14 @@ PHP;
             $this->resetDatabase($fixturePath, $wordpressPath);
         }
 
+        $started = Progress::step('Installing WordPress and activating plugins for Code tests ('.$this->databaseDriver().')');
+
         $script = $fixturePath.DIRECTORY_SEPARATOR.'prepare.php';
         $wpLoad = var_export($wordpressPath.DIRECTORY_SEPARATOR.'wp-load.php', true);
         $plugins = var_export($pluginFiles, true);
         $options = var_export($this->config->wordpressOptions(), true);
         $activate = $this->config->activatePlugins() ? 'true' : 'false';
+        $permalinks = var_export($this->config->permalinkStructure(), true);
         $context = $this->config->wordpressContext() === 'admin' ? "define('WP_ADMIN', true);" : '';
         $contents = <<<PHP
 <?php
@@ -620,6 +557,9 @@ foreach (\$GLOBALS['wp_pest_option_filters'] ?? [] as \$option => \$filter) {
     remove_filter('pre_option_'.\$option, \$filter);
 }
 
+update_option('permalink_structure', {$permalinks});
+delete_option('rewrite_rules');
+
 foreach ({$options} as \$option => \$value) {
     wp_cache_delete(\$option, 'options');
     update_option(\$option, \$value);
@@ -655,6 +595,7 @@ PHP;
 
         file_put_contents($stateFile, $state.PHP_EOL);
         file_put_contents($installationStateFile, $installationState.PHP_EOL);
+        Progress::done('WordPress installed for Code tests', $started);
     }
 
     private function localSourceFingerprint(string $path): string

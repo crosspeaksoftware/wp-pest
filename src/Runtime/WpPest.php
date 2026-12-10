@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace CrossPeak\WpPest\Runtime;
 
 use Closure;
+use CrossPeak\WpPest\Browser\BrowserLogin;
+use CrossPeak\WpPest\Browser\WpPage;
 use CrossPeak\WpPest\Config\Config;
 use CrossPeak\WpPest\Config\ConfigLoader;
 use CrossPeak\WpPest\Environment;
@@ -12,10 +14,13 @@ use CrossPeak\WpPest\Sandbox\PluginFixture;
 use CrossPeak\WpPest\Sandbox\SandboxManager;
 use CrossPeak\WpPest\Support\SiteDetector;
 use PDO;
+use Pest\Browser\Configuration;
 use RuntimeException;
 
 final class WpPest
 {
+    private const BROWSER_TIMEOUT_MILLISECONDS = 60_000;
+
     private static ?self $instance = null;
 
     private ?string $managedBrowserUrl = null;
@@ -65,16 +70,38 @@ final class WpPest
         return $this->factory ??= new Factory;
     }
 
-    public function actingAs(int|object $user): int
+    /**
+     * Act as an existing user, in whichever context the calling test runs.
+     *
+     * Code tests set the current user in this process and return the user ID.
+     * Browser tests log in through wp-login.php and return the page. Accepts a
+     * user ID, login, WP_User, or the array returned by wpCreateUser(); browser
+     * logins use that array's password, otherwise "password".
+     *
+     * @param  int|string|object|array{id?: int, login?: string, password?: string}  $user
+     */
+    public function actingAs(int|string|object|array $user): int|WpPage
     {
-        if (! function_exists('wp_set_current_user') || ! function_exists('get_user_by')) {
-            throw new RuntimeException('WordPress must be bootstrapped before authenticating users.');
+        if ($this->executionContext() === 'browser') {
+            $password = is_array($user) && isset($user['password']) ? $user['password'] : 'password';
+
+            return BrowserLogin::as($this, $this->sandboxLogin($user), $password);
+        }
+
+        if (! function_exists('get_user_by') || ! function_exists('wp_set_current_user')) {
+            throw new RuntimeException('WordPress must be bootstrapped before authenticating users in a code test.');
         }
         if (is_object($user) && ! is_a($user, 'WP_User')) {
-            throw new \InvalidArgumentException('actingAs() expects a user ID or WP_User.');
+            throw new \InvalidArgumentException('actingAs() expects a user ID, login, WP_User, or wpCreateUser() result.');
         }
-        $id = is_int($user) ? $user : (int) (get_object_vars($user)['ID'] ?? 0);
-        if ($id <= 0 || ! get_user_by('id', $id)) {
+        $found = match (true) {
+            is_int($user) => get_user_by('id', $user),
+            is_string($user) => get_user_by('login', $user),
+            is_array($user) => isset($user['id']) ? get_user_by('id', $user['id']) : get_user_by('login', $user['login'] ?? ''),
+            default => $user,
+        };
+        $id = is_object($found) ? (int) (get_object_vars($found)['ID'] ?? 0) : 0;
+        if ($id <= 0) {
             throw new \InvalidArgumentException('The requested WordPress user does not exist.');
         }
         wp_set_current_user($id);
@@ -82,10 +109,15 @@ final class WpPest
         return $id;
     }
 
-    public function actingAsRole(string $role): int
+    /** Create a user with an installed role and act as it (see actingAs()). */
+    public function actingAsRole(string $role): int|WpPage
     {
+        if ($this->executionContext() === 'browser') {
+            return $this->actingAs(\CrossPeak\WpPest\wpCreateUser($role));
+        }
+
         if (! function_exists('get_role')) {
-            throw new RuntimeException('WordPress must be bootstrapped before authenticating users.');
+            throw new RuntimeException('WordPress must be bootstrapped before authenticating users in a code test.');
         }
         if (get_role($role) === null) {
             throw new \InvalidArgumentException('Unknown WordPress role: '.$role);
@@ -94,18 +126,23 @@ final class WpPest
         return $this->actingAs($this->factory()->user->create(['role' => $role]));
     }
 
-    public function actingAsGuest(): void
+    /**
+     * Act as an administrator (see actingAs()).
+     *
+     * Code tests reuse the seeded "admin" account when it still has the
+     * administrator role and otherwise create one. Browser tests log in as the
+     * seeded admin / password account and check that the dashboard loaded.
+     */
+    public function actingAsAdmin(): int|WpPage
     {
-        if (! function_exists('wp_set_current_user')) {
-            throw new RuntimeException('WordPress must be bootstrapped before authenticating users.');
+        if ($this->executionContext() === 'browser') {
+            return BrowserLogin::as($this, 'admin', 'password')
+                ->assertPathBeginsWith('/wp-admin')
+                ->assertSee('Dashboard');
         }
-        wp_set_current_user(0);
-    }
 
-    public function actingAsAdministrator(): int
-    {
         if (! function_exists('get_user_by')) {
-            throw new RuntimeException('WordPress must be bootstrapped before authenticating users.');
+            throw new RuntimeException('WordPress must be bootstrapped before authenticating users in a code test.');
         }
         $administrator = get_user_by('login', 'admin');
         if (is_object($administrator) && in_array('administrator', $administrator->roles, true)) {
@@ -113,6 +150,49 @@ final class WpPest
         }
 
         return $this->actingAsRole('administrator');
+    }
+
+    /**
+     * Act as a visitor who is not logged in. Code tests clear the current user
+     * and return 0; browser tests return the home page in a new session.
+     */
+    public function actingAsGuest(): int|WpPage
+    {
+        if ($this->executionContext() === 'browser') {
+            return BrowserLogin::guest($this);
+        }
+
+        if (! function_exists('wp_set_current_user')) {
+            throw new RuntimeException('WordPress must be bootstrapped before authenticating users in a code test.');
+        }
+        wp_set_current_user(0);
+
+        return 0;
+    }
+
+    /** @param  int|string|object|array{id?: int, login?: string}  $user */
+    private function sandboxLogin(int|string|object|array $user): string
+    {
+        $login = match (true) {
+            is_string($user) => $user,
+            is_array($user) && isset($user['login']) => $user['login'],
+            is_object($user) => (string) ($user->user_login ?? ''),
+            default => null,
+        };
+        if ($login !== null && $login !== '') {
+            return $login;
+        }
+
+        $id = is_int($user) ? $user : (int) (is_array($user) ? ($user['id'] ?? 0) : 0);
+        $login = (new SandboxEvaluator($this->wpCli(...)))->evaluate(
+            '$user = get_userdata($args["id"]); return $user ? $user->user_login : null;',
+            ['id' => $id],
+        );
+        if (! is_string($login)) {
+            throw new \InvalidArgumentException('The requested WordPress user does not exist in the browser sandbox.');
+        }
+
+        return $login;
     }
 
     public function shouldBootstrapWordPress(): bool
@@ -132,11 +212,6 @@ final class WpPest
         }
         if ($hasCodePath || $hasBrowserPath) {
             return $hasCodePath;
-        }
-
-        $tests = getenv('WP_PEST_TESTS');
-        if (is_string($tests) && $tests !== '') {
-            return in_array('code', array_map('strtolower', array_map('trim', explode(',', $tests))), true);
         }
 
         return $this->hasCodeTests();
@@ -395,6 +470,31 @@ final class WpPest
         $version = $this->pluginVersion($slug);
 
         return $version !== null && $this->versionIs($version, $constraint);
+    }
+
+    /**
+     * Prepare the current Pest process; call it once from tests/Pest.php.
+     *
+     * Loads WordPress when Code tests are selected (Browser-only runs skip it)
+     * and gives Pest Browser a timeout that suits WordPress page loads. Call
+     * pest()->browser()->timeout() afterwards to choose a different timeout.
+     *
+     * @throws RuntimeException When Code tests are selected but WordPress cannot be loaded.
+     */
+    public function boot(): void
+    {
+        if ($this->hasBrowserTests() && function_exists('pest') && class_exists(Configuration::class)) {
+            \pest()->browser()->timeout(self::BROWSER_TIMEOUT_MILLISECONDS);
+        }
+
+        if (! $this->shouldBootstrapWordPress() || $this->bootstrapWordPress()) {
+            return;
+        }
+
+        $path = $this->wordpressPath();
+        throw new RuntimeException($path === null
+            ? 'wp-pest could not find WordPress for Code tests. Set site.path in tests/wp-pest.php or run Pest from the WordPress root.'
+            : "wp-pest could not load WordPress for Code tests: {$path}/wp-load.php does not exist.");
     }
 
     public function bootstrapWordPress(): bool

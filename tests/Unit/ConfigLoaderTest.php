@@ -150,18 +150,15 @@ PHP);
 
 it('applies environment overrides', function (): void {
     putenv('WP_PEST_TARGET=plugin');
-    putenv('WP_PEST_TESTS=browser');
     putenv('WP_PEST_PLUGIN_PATH=plugin-from-env');
 
     try {
         $config = (new ConfigLoader)->load($this->workspace);
 
         expect($config->target())->toBe('plugin')
-            ->and($config->tests())->toBe(['browser'])
             ->and($config->pluginPath())->toBe('plugin-from-env');
     } finally {
         putenv('WP_PEST_TARGET');
-        putenv('WP_PEST_TESTS');
         putenv('WP_PEST_PLUGIN_PATH');
     }
 });
@@ -253,4 +250,15 @@ it('validates the database driver and mysql settings', function (): void {
         file_put_contents($this->workspace.'/tests/wp-pest.php', '<?php return '.var_export(['database' => $database], true).';');
         expect(fn () => (new ConfigLoader)->load($this->workspace))->toThrow(ValidationException::class, $message);
     }
+});
+
+it('defaults to pretty permalinks and accepts plain ones', function (): void {
+    expect((new ConfigLoader)->load($this->workspace)->permalinkStructure())->toBe('/%postname%/');
+
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['wordpress' => ['permalink_structure' => '']];");
+    expect((new ConfigLoader)->load($this->workspace)->permalinkStructure())->toBe('');
+
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['wordpress' => ['permalink_structure' => false]];");
+    expect(fn () => (new ConfigLoader)->load($this->workspace))
+        ->toThrow(ValidationException::class, 'wordpress.permalink_structure must be a string');
 });

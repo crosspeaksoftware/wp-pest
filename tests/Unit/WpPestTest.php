@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 use CrossPeak\WpPest\Config\ConfigLoader;
 use CrossPeak\WpPest\Runtime\WpPest;
-use Pest\Browser\Configuration;
-
-use function CrossPeak\WpPest\actingAsAdmin;
 
 it('prefers the active sandbox url over the configured site url', function (): void {
     file_put_contents($this->workspace.'/tests/wp-pest.php', <<<'PHP'
@@ -158,12 +155,22 @@ it('rolls back sqlite changes between code tests', function (): void {
     }
 });
 
-it('explains that actingAsAdmin requires the optional Pest Browser plugin', function (): void {
-    if (class_exists(Configuration::class)) {
-        $this->markTestSkipped('Pest Browser is installed in this environment.');
-    }
+it('chooses code or browser authentication from where the calling test lives', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['target' => 'site', 'tests' => ['code', 'browser'], 'site' => ['url' => 'https://example.test']];");
+    $runtime = new WpPest((new ConfigLoader)->load($this->workspace), $this->workspace);
 
-    expect(actingAsAdmin(...))->toThrow(LogicException::class, 'loginAsAdmin() requires pestphp/pest-plugin-browser.');
+    // Each probe calls the helper from a file in a conventional test directory.
+    $probe = function (string $directory) use ($runtime): Closure {
+        mkdir($this->workspace.'/tests/'.$directory, 0775, true);
+        $file = $this->workspace.'/tests/'.$directory.'/AuthProbe.php';
+        file_put_contents($file, '<?php return static fn ($runtime) => $runtime->actingAs("admin");');
+        $callback = require $file;
+
+        return static fn () => $callback($runtime);
+    };
+
+    expect($probe('Code'))->toThrow(RuntimeException::class, 'WordPress must be bootstrapped before authenticating users in a code test.')
+        ->and($probe('Browser'))->toThrow(LogicException::class, 'requires a wp-pest plugin browser sandbox');
 });
 
 it('does not roll back an existing PDO transaction when starting isolation', function (): void {
@@ -187,4 +194,35 @@ it('does not roll back an existing PDO transaction when starting isolation', fun
             $GLOBALS['@pdo'] = $previous;
         }
     }
+});
+
+it('explains where it looked when WordPress cannot be booted for code tests', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['target' => 'site', 'tests' => ['code'], 'site' => ['path' => 'missing-wordpress']];");
+    $arguments = $_SERVER['argv'] ?? [];
+    $_SERVER['argv'] = ['pest', '--testsuite=Code'];
+
+    try {
+        $runtime = new WpPest((new ConfigLoader)->load($this->workspace), $this->workspace);
+
+        expect(fn () => $runtime->boot())->toThrow(
+            RuntimeException::class,
+            $this->workspace.'/missing-wordpress/wp-load.php does not exist',
+        );
+    } finally {
+        $_SERVER['argv'] = $arguments;
+    }
+});
+
+it('does not load WordPress when booting a browser-only run', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['target' => 'site', 'tests' => ['code', 'browser'], 'site' => ['url' => 'https://example.test', 'path' => 'missing-wordpress']];");
+    $arguments = $_SERVER['argv'] ?? [];
+    $_SERVER['argv'] = ['pest', 'tests/Browser'];
+
+    try {
+        (new WpPest((new ConfigLoader)->load($this->workspace), $this->workspace))->boot();
+    } finally {
+        $_SERVER['argv'] = $arguments;
+    }
+
+    expect(function_exists('wp_set_current_user'))->toBeFalse();
 });

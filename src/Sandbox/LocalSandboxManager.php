@@ -10,14 +10,16 @@ use CrossPeak\WpPest\Matrix\MatrixCombination;
 use CrossPeak\WpPest\Runtime\Constants;
 use CrossPeak\WpPest\Support\Process;
 use CrossPeak\WpPest\Support\ProcessRunner;
+use CrossPeak\WpPest\Support\Progress;
 use RuntimeException;
 
 /**
  * Runs a browser sandbox directly in the current PHP process environment.
  *
- * This intentionally uses the SQLite fixture prepared by PluginFixture. It
- * provides a fast local loop, while the Docker driver remains responsible for
- * testing alternate PHP and database combinations.
+ * The sandbox copies the fixture prepared by PluginFixture, serves it with PHP's
+ * built-in server, and uses the configured database driver: SQLite by default,
+ * or a MySQL/MariaDB server (for example a CI service) with its own table prefix.
+ * The Docker driver remains responsible for testing alternate PHP versions.
  */
 final class LocalSandboxManager
 {
@@ -45,7 +47,7 @@ final class LocalSandboxManager
             'driver' => 'local',
             'matrix' => $name,
             'php' => PHP_VERSION,
-            'database' => 'sqlite',
+            'database' => $this->config->databaseDriver(),
         ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR).PHP_EOL);
 
         return $path;
@@ -54,16 +56,17 @@ final class LocalSandboxManager
     public function start(string $name, bool $fresh = false): int
     {
         $entry = $this->entry($name);
-        $fixture = (new PluginFixture($this->config, $this->workingDirectory, databaseDriver: 'sqlite'))->ensure();
-        $wordpress = $this->runtimeWordpress($name, $fixture.DIRECTORY_SEPARATOR.'wordpress');
+        $fixture = $this->fixture()->ensure();
+        $started = Progress::step("Starting the local browser sandbox {$name}");
+        $wordpress = $this->runtimeWordpress($name, $fixture);
         $this->wordpressPaths[$name] = $wordpress;
         $this->configureRuntime($name, $entry, $wordpress, $fresh);
 
         if (! $this->isInstalled($wordpress)) {
+            Progress::step('Installing WordPress in the browser sandbox');
             $url = $this->url($name);
             $exitCode = $this->process->run([
-                'wp',
-                '--no-color',
+                ...$this->wpCliCommand(),
                 '--path='.$wordpress,
                 'core',
                 'install',
@@ -75,44 +78,51 @@ final class LocalSandboxManager
                 '--skip-email',
             ], $this->workingDirectory, true);
             if ($exitCode !== 0) {
-                return $exitCode;
+                throw $this->stepFailed($name, 'install WordPress', $exitCode);
             }
         }
 
+        $slugs = [];
         foreach ($entry->plugins() as $index => $dependency) {
             if ($dependency->isLocalPath()) {
                 $this->copyPlugin(
                     $wordpress.DIRECTORY_SEPARATOR.'wp-content/plugins/dependency-'.$index,
                     $this->absolutePath($dependency->source()),
                 );
-                $slug = 'dependency-'.$index;
+                $slugs[] = 'dependency-'.$index;
             } else {
-                $slug = $dependency->slug();
-            }
-
-            $exitCode = $this->process->run([
-                'wp',
-                '--no-color',
-                '--path='.$wordpress,
-                'plugin',
-                'activate',
-                $slug,
-            ], $this->workingDirectory, true);
-            if ($exitCode !== 0) {
-                return $exitCode;
+                $slugs[] = $dependency->slug();
             }
         }
+        $slugs[] = 'plugin-under-test';
 
+        // Activate everything in one WP-CLI process. WP-CLI runs plugin commands
+        // in the admin context, so a separate call would fire admin-only
+        // post-activation redirects (such as WooCommerce's setup wizard), and
+        // WP-CLI exits silently with status 0 when a redirect happens.
+        Progress::step('Activating '.implode(', ', $slugs));
         $exitCode = $this->process->run([
-            'wp',
-            '--no-color',
+            ...$this->wpCliCommand(),
             '--path='.$wordpress,
             'plugin',
             'activate',
-            'plugin-under-test',
+            ...$slugs,
         ], $this->workingDirectory, true);
         if ($exitCode !== 0) {
-            return $exitCode;
+            throw $this->stepFailed($name, 'activate '.implode(', ', $slugs), $exitCode);
+        }
+
+        // PHP's built-in server routes every non-file request through the router
+        // to index.php, so pretty permalinks need no rewrite configuration.
+        $exitCode = $this->process->run([
+            ...$this->wpCliCommand(),
+            '--path='.$wordpress,
+            'rewrite',
+            'structure',
+            $this->config->permalinkStructure(),
+        ], $this->workingDirectory);
+        if ($exitCode !== 0) {
+            throw $this->stepFailed($name, 'set the permalink structure', $exitCode);
         }
 
         $port = $this->port($entry);
@@ -146,6 +156,8 @@ final class LocalSandboxManager
             $this->stop($name);
             throw new RuntimeException("The local WordPress server did not start; see {$log}.");
         }
+
+        Progress::done("Browser sandbox {$name} is ready at ".$this->url($name), $started);
 
         return 0;
     }
@@ -184,12 +196,10 @@ final class LocalSandboxManager
     /** @param list<string> $arguments */
     public function wpCli(string $name, array $arguments): string
     {
-        $fixture = (new PluginFixture($this->config, $this->workingDirectory, databaseDriver: 'sqlite'))->pathFor($name);
-        $wordpress = $this->wordpressPaths[$name] ?? $this->runtimeWordpress($name, $fixture.DIRECTORY_SEPARATOR.'wordpress');
+        $wordpress = $this->wordpressPaths[$name] ?? $this->runtimeWordpress($name, $this->fixture()->pathFor($name));
 
         return $this->process->capture([
-            'wp',
-            '--no-color',
+            ...$this->wpCliCommand(),
             '--path='.$wordpress,
             ...$arguments,
         ], $this->workingDirectory);
@@ -210,13 +220,12 @@ final class LocalSandboxManager
             );
         }
 
-        $this->writeSqliteCompatibility($wordpress);
+        if (! $this->usesMysql()) {
+            $this->writeSqliteCompatibility($wordpress);
+        }
 
         if ($fresh) {
-            $database = $wordpress.DIRECTORY_SEPARATOR.'.wp-pest'.DIRECTORY_SEPARATOR.'wordpress.sqlite';
-            if (is_file($database)) {
-                unlink($database);
-            }
+            $this->resetDatabase($name, $wordpress);
 
             $uploads = $wordpress.DIRECTORY_SEPARATOR.'wp-content'.DIRECTORY_SEPARATOR.'uploads';
             if (is_dir($uploads)) {
@@ -224,13 +233,13 @@ final class LocalSandboxManager
             }
         }
 
-        $this->configureUrl($wordpress, $this->url($name), $entry->env());
+        $this->configureUrl($name, $wordpress, $this->url($name), $entry->env());
     }
 
     private function isInstalled(string $wordpress): bool
     {
         try {
-            $this->process->capture(['wp', '--no-color', '--path='.$wordpress, 'core', 'is-installed'], $this->workingDirectory);
+            $this->process->capture([...$this->wpCliCommand(), '--path='.$wordpress, 'core', 'is-installed'], $this->workingDirectory);
 
             return true;
         } catch (RuntimeException) {
@@ -239,17 +248,133 @@ final class LocalSandboxManager
     }
 
     /** @param array<string, string> $environment */
-    private function configureUrl(string $wordpress, string $url, array $environment = []): void
+    private function configureUrl(string $name, string $wordpress, string $url, array $environment = []): void
     {
         $config = $wordpress.DIRECTORY_SEPARATOR.'wp-config.php';
         if (file_exists($config) || is_link($config)) {
             unlink($config);
         }
 
-        $databaseDirectory = $wordpress.DIRECTORY_SEPARATOR.'.wp-pest';
-        $extra = Constants::code($this->config->wordpressConstants())."\n".($environment['WORDPRESS_CONFIG_EXTRA'] ?? '');
-        $contents = "<?php\n\ndefine('DB_NAME', 'wp_pest');\ndefine('DB_USER', 'wp_pest');\ndefine('DB_PASSWORD', 'wp_pest');\ndefine('DB_HOST', 'localhost');\ndefine('DB_CHARSET', 'utf8');\ndefine('DB_COLLATE', '');\ndefine('DB_DIR', ".var_export($databaseDirectory, true).");\ndefine('DB_FILE', 'wordpress.sqlite');\ndefine('WP_HOME', ".var_export($url, true).");\ndefine('WP_SITEURL', ".var_export($url, true).");\ndefine('WP_DEFAULT_THEME', 'twentytwentyfive');\ndefine('WP_DEBUG', true);\n".$extra."\n\$table_prefix = 'wp_';\nif (! defined('ABSPATH')) { define('ABSPATH', __DIR__.DIRECTORY_SEPARATOR); }\nrequire_once ABSPATH.'wp-settings.php';\n";
-        file_put_contents($config, $contents);
+        $define = static fn (string $constant, string $value): string => "define('{$constant}', ".var_export($value, true).');';
+        if ($this->usesMysql()) {
+            $database = $this->mysqlSettings();
+            $databaseLines = [
+                $define('DB_NAME', $database['name']),
+                $define('DB_USER', $database['user']),
+                $define('DB_PASSWORD', $database['password']),
+                $define('DB_HOST', $database['host']),
+                $define('DB_CHARSET', $database['charset']),
+                $define('DB_COLLATE', $database['collate']),
+            ];
+            $prefix = $database['prefix'];
+        } else {
+            $databaseLines = [
+                "define('DB_NAME', 'wp_pest');",
+                "define('DB_USER', 'wp_pest');",
+                "define('DB_PASSWORD', 'wp_pest');",
+                "define('DB_HOST', 'localhost');",
+                "define('DB_CHARSET', 'utf8');",
+                "define('DB_COLLATE', '');",
+                $define('DB_DIR', $wordpress.DIRECTORY_SEPARATOR.'.wp-pest'),
+                "define('DB_FILE', 'wordpress.sqlite');",
+            ];
+            $prefix = 'wp_';
+        }
+
+        $lines = [
+            '<?php',
+            '',
+            ...$databaseLines,
+            $define('WP_HOME', $url),
+            $define('WP_SITEURL', $url),
+            "define('WP_DEFAULT_THEME', 'twentytwentyfive');",
+            "define('WP_DEBUG', true);",
+            Constants::code($this->config->wordpressConstants()),
+            $environment['WORDPRESS_CONFIG_EXTRA'] ?? '',
+            // Notices must not reach WP-CLI or page output: WordPress refuses plugin
+            // activations that print anything. Log them next to the server log instead.
+            "if (! defined('WP_DEBUG_DISPLAY')) { define('WP_DEBUG_DISPLAY', false); }",
+            "if (! defined('WP_DEBUG_LOG')) { ".$define('WP_DEBUG_LOG', $this->sandboxDirectory($name).DIRECTORY_SEPARATOR.'debug.log').' }',
+            '',
+            '$table_prefix = '.var_export($prefix, true).';',
+            "if (! defined('ABSPATH')) { define('ABSPATH', __DIR__.DIRECTORY_SEPARATOR); }",
+            "require_once ABSPATH.'wp-settings.php';",
+        ];
+        file_put_contents($config, implode("\n", $lines)."\n");
+    }
+
+    private function usesMysql(): bool
+    {
+        return $this->config->databaseDriver() === 'mysql';
+    }
+
+    private function fixture(): PluginFixture
+    {
+        return new PluginFixture($this->config, $this->workingDirectory, $this->process, $this->config->databaseDriver());
+    }
+
+    /**
+     * MySQL settings for the sandbox. Its tables use their own prefix so they never
+     * collide with the Code fixture installed in the same database, and so the
+     * fixture's prefix-based reset leaves them alone.
+     *
+     * @return array{host: string, name: string, user: string, password: string, prefix: string, charset: string, collate: string}
+     */
+    private function mysqlSettings(): array
+    {
+        $database = $this->config->mysqlDatabase();
+        $database['prefix'] = 'sandbox_'.$database['prefix'];
+
+        return $database;
+    }
+
+    private function resetDatabase(string $name, string $wordpress): void
+    {
+        if ($this->usesMysql()) {
+            $script = MysqlDatabase::writeScript($this->sandboxDirectory($name).DIRECTORY_SEPARATOR.'database.php', $this->mysqlSettings());
+            if ($this->process->run([PHP_BINARY, $script, 'reset'], $this->workingDirectory, true) !== 0) {
+                throw new RuntimeException('Could not reset the MySQL database configured in database.mysql.');
+            }
+
+            return;
+        }
+
+        $database = $wordpress.DIRECTORY_SEPARATOR.'.wp-pest'.DIRECTORY_SEPARATOR.'wordpress.sqlite';
+        if (is_file($database)) {
+            unlink($database);
+        }
+    }
+
+    private function stepFailed(string $name, string $step, int $exitCode): ValidationException
+    {
+        return new ValidationException([sprintf(
+            'The local browser sandbox %s could not %s (WP-CLI exit code %d). WP-CLI output is shown above; PHP errors are logged to %s.',
+            $name,
+            $step,
+            $exitCode,
+            $this->sandboxDirectory($name).DIRECTORY_SEPARATOR.'debug.log',
+        )]);
+    }
+
+    /**
+     * Prefer the project's own WP-CLI (`composer require --dev wp-cli/wp-cli-bundle`)
+     * so CI images need no global install, and run it with the PHP running Pest.
+     *
+     * @return list<string>
+     */
+    private function wpCliCommand(): array
+    {
+        // vendor/bin/wp is a shell proxy; boot-fs.php is WP-CLI's PHP entry point.
+        $local = $this->workingDirectory.'/vendor/wp-cli/wp-cli/php/boot-fs.php';
+        $command = is_file($local) ? [PHP_BINARY, $local] : ['wp'];
+        $command[] = '--no-color';
+
+        // CI containers commonly run as root, which WP-CLI refuses without this flag.
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $command[] = '--allow-root';
+        }
+
+        return $command;
     }
 
     private function writeSqliteCompatibility(string $wordpress): void
@@ -312,7 +437,14 @@ PHP;
     private function waitForServer(int $port): bool
     {
         for ($attempt = 0; $attempt < 50; $attempt++) {
-            $socket = @fsockopen('127.0.0.1', $port, $error, $message, 0.1);
+            // Test runners report even @-suppressed warnings; a refused connection
+            // is expected until the server is listening.
+            set_error_handler(static fn (): bool => true);
+            try {
+                $socket = fsockopen('127.0.0.1', $port, $error, $message, 0.1);
+            } finally {
+                restore_error_handler();
+            }
             if (is_resource($socket)) {
                 fclose($socket);
 
@@ -370,10 +502,23 @@ PHP;
         rmdir($directory);
     }
 
-    private function runtimeWordpress(string $name, string $source): string
+    /**
+     * Copy the prepared fixture into the sandbox, and copy it again whenever the
+     * fixture changes (WordPress or plugin versions, options, constants), so the
+     * sandbox never runs against a stale copy.
+     */
+    private function runtimeWordpress(string $name, string $fixture): string
     {
-        $runtime = $this->sandboxDirectory($name).DIRECTORY_SEPARATOR.'wordpress';
-        if (is_dir($runtime)) {
+        $source = $fixture.DIRECTORY_SEPARATOR.'wordpress';
+        $suffix = $this->usesMysql() ? '-mysql' : '';
+        $runtime = $this->sandboxDirectory($name).DIRECTORY_SEPARATOR.'wordpress'.$suffix;
+        $stateFile = $this->sandboxDirectory($name).DIRECTORY_SEPARATOR.'fixture-state'.$suffix;
+        $state = hash('sha256', implode("\n", array_map(
+            static fn (string $file): string => is_file($fixture.DIRECTORY_SEPARATOR.$file) ? (string) file_get_contents($fixture.DIRECTORY_SEPARATOR.$file) : '',
+            ['.prepared', '.prepared-plugins', 'composer.lock'],
+        )));
+
+        if (is_dir($runtime) && is_file($stateFile) && trim((string) file_get_contents($stateFile)) === $state) {
             return $runtime;
         }
 
@@ -381,8 +526,14 @@ PHP;
             throw new ValidationException(["WordPress fixture does not exist: {$source}."]);
         }
 
+        if (is_dir($runtime)) {
+            $this->removeDirectory($runtime);
+        }
+
         mkdir($runtime, 0775, true);
+        Progress::step("Copying the WordPress fixture to {$runtime}");
         $this->copyDirectory($source, $runtime);
+        file_put_contents($stateFile, $state.PHP_EOL);
 
         return $runtime;
     }

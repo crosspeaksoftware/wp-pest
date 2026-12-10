@@ -24,9 +24,9 @@ final class Config
      */
     public function tests(): array
     {
-        $environment = getenv('WP_PEST_TESTS');
+        // Under `wp-pest run`, WP_PEST_MATRIX selects the entry whose tests apply.
         $profiles = $this->get('matrix.profiles');
-        if ((! is_string($environment) || $environment === '') && is_array($profiles) && $profiles !== []) {
+        if (is_array($profiles) && $profiles !== []) {
             return $this->activeMatrix()?->tests() ?? array_values($this->values['tests']);
         }
 
@@ -129,6 +129,12 @@ final class Config
     public function wordpressConstants(): array
     {
         return $this->get('wordpress.constants', []);
+    }
+
+    /** The permalink structure for fixtures and sandboxes; "" means plain permalinks. */
+    public function permalinkStructure(): string
+    {
+        return (string) $this->get('wordpress.permalink_structure', '/%postname%/');
     }
 
     public function wordpressContext(): string

@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 use CrossPeak\WpPest\Cli\Application;
+use CrossPeak\WpPest\Config\ConfigLoader;
+use CrossPeak\WpPest\Config\ValidationException;
+use CrossPeak\WpPest\Support\Process;
 use CrossPeak\WpPest\Support\ProcessRunner;
 
 it('initializes site mode by default', function (): void {
@@ -26,8 +29,7 @@ it('initializes site mode by default', function (): void {
         ->and($config['target'])->toBe('site')
         ->and($config)->not->toHaveKeys(['plugin', 'plugins', 'sandbox', 'wordpress'])
         ->and($this->workspace.'/tests/Pest.php')->toBeFile()
-        ->and(file_get_contents($this->workspace.'/tests/Pest.php'))->toContain('bootstrapWordPress')
-        ->and(file_get_contents($this->workspace.'/tests/Pest.php'))->toContain('->timeout(60_000)')
+        ->and(file_get_contents($this->workspace.'/tests/Pest.php'))->toContain('wp_pest()->boot()')
         ->and(file_get_contents($this->workspace.'/tests/Pest.php'))->not->toContain('WpPestHttpServer')
         ->and($this->workspace.'/phpunit.xml.dist')->toBeFile()
         ->and(file_get_contents($this->workspace.'/phpunit.xml.dist'))->toContain('<testsuite name="Code">')
@@ -75,9 +77,9 @@ it('initializes plugin mode when requested', function (): void {
 
     expect($exitCode)->toBe(0)
         ->and($config['target'])->toBe('plugin')
-        ->and($config)->not->toHaveKey('plugin')
-        ->and($config['matrix']['wordpress'])->toBe(['^6.9', '^7.0'])
-        ->and($config['matrix']['profiles']['default']['tests'])->toBe(['code', 'browser'])
+        ->and($config)->not->toHaveKeys(['plugin', 'matrix', 'site', 'sandbox'])
+        ->and($config['tests'])->toBe(['code', 'browser'])
+        ->and($config['plugins']['dependencies'])->toBe([])
         ->and($this->workspace.'/tests/Code/PluginTest.php')->toBeFile()
         ->and($this->workspace.'/tests/Browser/PluginTest.php')->toBeFile();
 });
@@ -105,7 +107,7 @@ it('initializes a code-only plugin with a dependency', function (): void {
     expect($exitCode)->toBe(0)
         ->and($config['tests'])->toBe(['code'])
         ->and($config['plugins']['dependencies'])->toBe(['woocommerce'])
-        ->and($config['matrix']['profiles']['default']['tests'])->toBe(['code'])
+        ->and($config)->not->toHaveKey('matrix')
         ->and($this->workspace.'/tests/Code/PluginTest.php')->toBeFile()
         ->and($this->workspace.'/tests/Browser/PluginTest.php')->not->toBeFile()
         ->and(file_get_contents($this->workspace.'/phpunit.xml.dist'))->toContain('<testsuite name="Code">')
@@ -129,69 +131,55 @@ it('rejects invalid init targets', function (): void {
         ->and($this->workspace.'/tests/wp-pest.php')->not->toBeFile();
 });
 
-it('runs only code tests when requested', function (): void {
+it('passes Pest test selection through unchanged for site targets', function (): void {
     prepareRunWorkspace($this->workspace);
     $process = new RecordingProcess;
     $previous = getcwd();
     chdir($this->workspace);
 
     try {
-        $exitCode = (new Application($process))->run(['wp-pest', 'run', '--tests=code']);
+        $exitCode = (new Application($process))->run(['wp-pest', 'run', '--testsuite=Code', '--filter=home']);
     } finally {
         chdir($previous);
     }
 
     expect($exitCode)->toBe(0)
-        ->and($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', 'tests/Code']);
+        ->and($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', '--testsuite=Code', '--filter=home']);
 });
 
-it('runs only browser tests when requested', function (): void {
+it('does not forward --matrix to pest', function (): void {
     prepareRunWorkspace($this->workspace);
     $process = new RecordingProcess;
     $previous = getcwd();
     chdir($this->workspace);
 
     try {
-        $exitCode = (new Application($process))->run(['wp-pest', 'run', '--tests=browser']);
+        (new Application($process))->run(['wp-pest', 'run', '--matrix', 'all', 'tests/Code']);
     } finally {
         chdir($previous);
     }
 
-    expect($exitCode)->toBe(0)
-        ->and($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', 'tests/Browser']);
+    expect($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', 'tests/Code']);
 });
 
-it('translates the browser testsuite into an explicit test path', function (): void {
+it('points removed run options at their replacements', function (string $option, string $replacement): void {
     prepareRunWorkspace($this->workspace);
-    $process = new RecordingProcess;
     $previous = getcwd();
     chdir($this->workspace);
 
     try {
-        $exitCode = (new Application($process))->run(['wp-pest', 'run', '--testsuite=Browser']);
+        $exitCode = (new Application(new RecordingProcess))->run(['wp-pest', 'run', $option]);
     } finally {
         chdir($previous);
     }
 
-    expect($exitCode)->toBe(0)
-        ->and($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', 'tests/Browser']);
-});
-
-it('does not forward wp-pest options to pest', function (): void {
-    prepareRunWorkspace($this->workspace);
-    $process = new RecordingProcess;
-    $previous = getcwd();
-    chdir($this->workspace);
-
-    try {
-        $exitCode = (new Application($process))->run(['wp-pest', 'run', '--target=site', '--tests=code', '--filter=home']);
-    } finally {
-        chdir($previous);
-    }
-
-    expect($exitCode)->toBe(0)
-        ->and($process->commands[0])->toBe([PHP_BINARY, $this->workspace.'/vendor/bin/pest', 'tests/Code', '--filter=home']);
-});
+    expect($exitCode)->toBe(1)
+        ->and(fn () => (new Application(new RecordingProcess))->validateRunArguments([$option]))
+        ->toThrow(ValidationException::class, $replacement);
+})->with([
+    ['--tests=code', '--testsuite=Code'],
+    ['--target=site', 'WP_PEST_TARGET'],
+]);
 
 it('explains that socket_create_listen() is required before browser tests start', function (): void {
     file_put_contents($this->workspace.'/tests/wp-pest.php', <<<'PHP'
@@ -214,7 +202,7 @@ PHP);
     };
 
     [$doctorExitCode, $doctorOutput] = $runWithoutSockets(['doctor']);
-    [$runExitCode, $runOutput] = $runWithoutSockets(['run', '--tests=browser']);
+    [$runExitCode, $runOutput] = $runWithoutSockets(['run', '--testsuite=Browser']);
 
     expect($doctorExitCode)->toBe(1)
         ->and($doctorOutput)->toContain('socket_create_listen()', 'Code-only tests do not require it')
@@ -236,7 +224,7 @@ PHP);
     file_put_contents($this->workspace.'/vendor/bin/pest', "<?php\nexit(0);\n");
 
     $autoload = dirname(__DIR__, 2).'/vendor/autoload.php';
-    $script = 'require '.var_export($autoload, true).'; chdir('.var_export($this->workspace, true).'); exit((new \\CrossPeak\\WpPest\\Cli\\Application)->run(["wp-pest", "run", "--tests=code"]));';
+    $script = 'require '.var_export($autoload, true).'; chdir('.var_export($this->workspace, true).'); exit((new \\CrossPeak\\WpPest\\Cli\\Application)->run(["wp-pest", "run", "--testsuite=Code"]));';
     exec(escapeshellarg(PHP_BINARY).' -n -d disable_functions=socket_create_listen -r '.escapeshellarg($script).' 2>&1', $output, $exitCode);
 
     expect($exitCode)->toBe(0)
@@ -282,3 +270,70 @@ final class RecordingProcess implements ProcessRunner
         return '';
     }
 }
+
+it('generates a plugin configuration that runs against a single environment', function (): void {
+    $previous = getcwd();
+    chdir($this->workspace);
+    ob_start();
+
+    try {
+        (new Application)->run(['wp-pest', 'init', '--target=plugin', '--dependency=woocommerce']);
+        $config = (new ConfigLoader)->load($this->workspace);
+    } finally {
+        ob_end_clean();
+        chdir($previous);
+    }
+
+    // A fresh setup must not inherit demo matrix axes, which could pair a
+    // dependency with a WordPress version it does not support.
+    expect($config->matrixCombinations())->toHaveCount(1)
+        ->and($config->dependencyPlugins())->toHaveCount(1)
+        ->and($config->dependencyPlugins()[0]->slug())->toBe('woocommerce');
+});
+
+/** @return array{int, string} */
+function runDoctor(string $workspace, ProcessRunner $process): array
+{
+    $previous = getcwd();
+    chdir($workspace);
+    ob_start();
+
+    try {
+        $exitCode = (new Application($process))->run(['wp-pest', 'doctor']);
+    } finally {
+        $output = (string) ob_get_clean();
+        chdir($previous);
+    }
+
+    return [$exitCode, $output];
+}
+
+it('does not require Docker when browser tests use the local sandbox', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['target' => 'plugin', 'tests' => ['browser'], 'sandbox' => ['driver' => 'local']];");
+    mkdir($this->workspace.'/node_modules/.bin', 0775, true);
+    file_put_contents($this->workspace.'/node_modules/.bin/playwright', '');
+    mkdir($this->workspace.'/vendor/wp-cli/wp-cli/php', 0775, true);
+    file_put_contents($this->workspace.'/vendor/wp-cli/wp-cli/php/boot-fs.php', '<?php');
+    $process = new RecordingProcess;
+
+    [, $output] = runDoctor($this->workspace, $process);
+
+    expect($process->commands)->not->toContain(['docker', 'compose', 'version'])
+        ->and($output)->toContain('[ok] Playwright is installed.', '[ok] WP-CLI is available for the local browser sandbox.');
+});
+
+it('checks Docker Compose for Docker browser sandboxes', function (): void {
+    file_put_contents($this->workspace.'/tests/wp-pest.php', "<?php return ['target' => 'plugin', 'tests' => ['browser'], 'sandbox' => ['driver' => 'docker']];");
+    $process = new RecordingProcess;
+
+    [$exitCode, $output] = runDoctor($this->workspace, $process);
+
+    expect($exitCode)->toBe(1)
+        ->and($process->commands)->toContain(['docker', 'compose', 'version'])
+        ->and($output)->not->toContain('WP-CLI');
+});
+
+it('reports a missing executable without PHP warnings', function (): void {
+    expect(fn () => (new Process)->capture(['wp-pest-command-that-does-not-exist']))
+        ->toThrow(RuntimeException::class);
+});

@@ -1,7 +1,7 @@
 <?php
 
 use function CrossPeak\WpPest\actingAs;
-use function CrossPeak\WpPest\actingAsAdministrator;
+use function CrossPeak\WpPest\actingAsAdmin;
 use function CrossPeak\WpPest\actingAsGuest;
 use function CrossPeak\WpPest\actingAsRole;
 use function CrossPeak\WpPest\factory;
@@ -45,22 +45,25 @@ it('creates attachment records and copies file fixtures without modifying the or
 it('authenticates existing users roles and guests without granting extra permissions', function () {
     $reader = factory()->user->createAndGet(['role' => 'subscriber']);
     expect(actingAs($reader))->toBe($reader->ID)->and(current_user_can('manage_options'))->toBeFalse();
-    expect(actingAs($reader->ID))->toBe($reader->ID);
+    expect(actingAs($reader->ID))->toBe($reader->ID)
+        ->and(actingAs($reader->user_login))->toBe($reader->ID)
+        ->and(actingAs(['id' => $reader->ID]))->toBe($reader->ID);
     $editor = actingAsRole('editor');
     expect(get_current_user_id())->toBe($editor)->and(current_user_can('edit_posts'))->toBeTrue()
         ->and(current_user_can('manage_options'))->toBeFalse();
-    actingAsGuest();
-    expect(get_current_user_id())->toBe(0);
-    $admin = actingAsAdministrator();
+    expect(actingAsGuest())->toBe(0)
+        ->and(get_current_user_id())->toBe(0);
+    $admin = actingAsAdmin();
     expect(get_current_user_id())->toBe($admin)->and(current_user_can('manage_options'))->toBeTrue()
         ->and(fn () => actingAsRole('not_registered'))->toThrow(InvalidArgumentException::class)
         ->and(fn () => actingAs(99999999))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => actingAs('no-such-login'))->toThrow(InvalidArgumentException::class)
         ->and(fn () => actingAs(new stdClass))->toThrow(InvalidArgumentException::class);
 });
 
 it('does not reuse an account named admin without the administrator role', function () {
     $admin = get_user_by('login', 'admin');
     $admin->set_role('subscriber');
-    $id = actingAsAdministrator();
+    $id = actingAsAdmin();
     expect($id)->not->toBe($admin->ID)->and(current_user_can('manage_options'))->toBeTrue();
 });

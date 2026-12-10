@@ -44,19 +44,26 @@ final class Process implements ProcessRunner
 
     public function capture(array $command, ?string $cwd = null): string
     {
-        $process = proc_open(
-            $command,
-            [
-                0 => ['file', '/dev/null', 'r'],
-                1 => ['pipe', 'w'],
-                2 => ['pipe', 'w'],
-            ],
-            $pipes,
-            $cwd
-        );
+        // A missing executable is an expected outcome for probes (such as
+        // looking for Docker); report it as an exception, not a PHP warning.
+        set_error_handler(static fn (): bool => true);
+        try {
+            $process = proc_open(
+                $command,
+                [
+                    0 => ['file', '/dev/null', 'r'],
+                    1 => ['pipe', 'w'],
+                    2 => ['pipe', 'w'],
+                ],
+                $pipes,
+                $cwd
+            );
+        } finally {
+            restore_error_handler();
+        }
 
         if (! is_resource($process)) {
-            throw new RuntimeException('Unable to start process.');
+            throw new RuntimeException('Unable to start '.($command[0] ?? 'process').'.');
         }
 
         stream_set_blocking($pipes[1], false);

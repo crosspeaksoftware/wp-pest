@@ -25,6 +25,8 @@ final class ConfigLoader
                 'options' => [],
                 'context' => 'front',
                 'constants' => [],
+                // Browser URLs and get_permalink() match a typical production site.
+                'permalink_structure' => '/%postname%/',
             ],
             'plugin' => [
                 'path' => null,
@@ -159,11 +161,6 @@ final class ConfigLoader
         $this->setFromEnv($config, 'database.mysql.password', 'WP_PEST_DB_PASSWORD');
         $this->setFromEnv($config, 'database.mysql.prefix', 'WP_PEST_DB_PREFIX');
 
-        $tests = getenv('WP_PEST_TESTS');
-        if (is_string($tests) && $tests !== '') {
-            $config['tests'] = array_values(array_filter(array_map('trim', explode(',', $tests))));
-        }
-
         return $config;
     }
 
@@ -279,6 +276,10 @@ final class ConfigLoader
                     $errors[] = 'wordpress.constants values must contain only finite scalars, null, or arrays.';
                 }
             }
+        }
+
+        if (! is_string($config['wordpress']['permalink_structure'] ?? null)) {
+            $errors[] = 'wordpress.permalink_structure must be a string; use "" for plain permalinks.';
         }
 
         if (! in_array($config['wordpress']['context'] ?? null, ['front', 'admin'], true)) {
