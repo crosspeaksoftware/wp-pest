@@ -3,3 +3,6 @@
 .phpstan.cache/
 vendor/
 composer.lock
+node_modules/
+tests/**/Browser/Screenshots/
+tests/**/Browser/Traces/
