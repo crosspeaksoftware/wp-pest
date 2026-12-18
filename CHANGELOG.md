@@ -5,6 +5,30 @@ All notable changes to wp-pest are documented here. The format is based on
 minor releases may contain breaking changes, which are listed under
 "Upgrade notes".
 
+## [0.6.1] - 2026-12-18
+
+### Changed
+
+- Browser `actingAs()`, `actingAsRole()`, and `actingAsAdmin()` authenticate with
+  WordPress-generated session cookies in a fresh browser context. Passwords are
+  not required and the login form is not submitted. Roles and capabilities are
+  checked by WordPress normally.
+- Browser `actingAsAdmin()` creates an administrator when the seeded `admin`
+  is missing or no longer has the administrator role, matching Code tests.
+
+### Added
+
+- `loginAs($login, $password = 'password')` explicitly submits the WordPress login
+  form in Browser tests and returns its redirect destination.
+
+### Upgrade notes
+
+- Browser `actingAs()` and `actingAsRole()` now open the home page. Navigate to
+  the page under test explicitly. Tests that need credential validation,
+  `wp_login` hooks, or login redirects should call `loginAs()` instead.
+- Code-test authentication behaviour and the `int|WpPage` return types are
+  unchanged. Browser `actingAsAdmin()` still opens and checks the dashboard.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added
@@ -237,6 +261,7 @@ minor releases may contain breaking changes, which are listed under
 
 First alpha release.
 
+[0.6.1]: https://codeberg.org/crosspeak/wp-pest/compare/0.6.0...0.6.1
 [0.6.0]: https://codeberg.org/crosspeak/wp-pest/compare/0.5.1...0.6.0
 [0.5.1]: https://codeberg.org/crosspeak/wp-pest/compare/0.5.0...0.5.1
 [0.5.0]: https://codeberg.org/crosspeak/wp-pest/compare/0.4.0...0.5.0

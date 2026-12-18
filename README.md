@@ -170,20 +170,24 @@ returned result. Existing single-argument `wpEval($code)` calls remain supported
 ### Browser helpers
 
 ```php
-use function CrossPeak\WpPest\{actingAs, actingAsAdmin, wpCreateUser};
+use function CrossPeak\WpPest\{actingAs, actingAsAdmin, loginAs, wpCreateUser};
 
 $customer = wpCreateUser('customer', ['first_name' => 'Ada', 'meta' => ['billing_city' => 'Boston']]);
 
-actingAs($customer)                  // logs in through wp-login.php
+actingAs($customer)                  // creates an authenticated browser session
     ->navigate('/my-account/')
     ->acceptDialogs()                // confirm() returns true from here on
     ->click('.delete-address')
     ->assertSee('Address deleted');
 
 actingAsAdmin()->navigate('/wp-admin/plugins.php')->assertSee('Plugins');
+
+// Exercise login-form behaviour explicitly when that is what the test covers.
+loginAs($customer['login'], $customer['password'])->assertPathBeginsWith('/my-account');
 ```
 
-- The `actingAs*()` helpers are the same functions Code tests use (see [Authentication](#authentication)). In a Browser test they log in through `wp-login.php` and return the page WordPress redirected to, wrapped so relative paths resolve against the sandbox.
+- The `actingAs*()` helpers are the same functions Code tests use (see [Authentication](#authentication)). In a Browser test they create a WordPress session token and authentication cookies in a fresh browser context. `actingAs()` and `actingAsRole()` open the home page; `actingAsAdmin()` opens and checks the dashboard. Relative paths resolve against the sandbox. Passwords and login-form redirects are not involved.
+- `loginAs($login, $password = 'password')` submits `wp-login.php` and returns the page WordPress redirects to. Use it for login-form behaviour, credential validation, login hooks, or login redirects. It is available only in Browser tests.
 - `wpCreateUser($role, $data)` creates a user in the sandbox and returns its `id`, `login`, `password` and `email`. `$data` accepts `wp_insert_user()` fields plus a `meta` array.
 - `acceptDialogs()` makes `confirm()` return true, `prompt()` return its default and `alert()` return immediately, on the current page and on every page loaded later. Pest Browser dismisses dialogs, so "Are you sure?" actions are silently cancelled without it.
 
@@ -498,20 +502,22 @@ attachment with `create()` only makes a record and does not copy a file.
 
 ### Authentication
 
-The same four helpers work in Code and Browser tests. wp-pest picks the behaviour
+The four `actingAs*()` helpers work in Code and Browser tests. wp-pest picks the behaviour
 from where the calling test lives (`tests/Code` or `tests/Browser`, the same
 detection `requireEnvironment()` uses):
 
 | Helper | Code test | Browser test |
 | --- | --- | --- |
-| `actingAs($user)` | Sets the current user; returns its ID. | Logs in through `wp-login.php`; returns the page. |
-| `actingAsRole($role)` | Creates a user with the role and sets it. | Creates the user in the sandbox and logs in. |
-| `actingAsAdmin()` | Reuses the seeded `admin` if it is still an administrator, otherwise creates one. | Logs in as `admin` / `password` and checks the dashboard loaded. |
+| `actingAs($user)` | Sets the current user; returns its ID. | Creates an authenticated session and opens the home page. |
+| `actingAsRole($role)` | Creates a user with the role and sets it. | Creates the user in the sandbox and opens an authenticated home page. |
+| `actingAsAdmin()` | Reuses the seeded `admin` if it is still an administrator, otherwise creates one. | Reuses or creates an administrator, authenticates with session cookies, and checks the dashboard loaded. |
 | `actingAsGuest()` | Clears the current user; returns 0. | Opens the home page in a new, logged-out session. |
+| `loginAs($login, $password)` | Browser tests only. | Submits the login form and follows its redirect. |
 
 `actingAs()` accepts a user ID, login, `WP_User`, or the array `wpCreateUser()`
-returns. Browser logins use that array's password, otherwise `password`, which is
-the default for `wpCreateUser()` and the seeded admin. Because the return type is
+returns. Browser session authentication does not require or check a password;
+`loginAs()` uses the supplied credentials when a test needs the login form.
+Because the return type is
 `int|WpPage`, static analysers may ask you to narrow it before chaining browser
 calls. Code-test users and factories live in Pest's process, browser users in the
 sandbox: create users with `factory()` in Code tests and `wpCreateUser()` in
@@ -871,8 +877,8 @@ These options keep a fresh store usable:
 
 Other things to know when testing a store in the browser:
 
-- Customers are redirected away from `wp-admin` after `actingAs()`. Assert on the
-  account page content rather than a `/wp-admin` path.
+- `actingAs($customer)` opens the home page. Navigate to `/my-account/` for
+  account assertions. Use `loginAs()` when testing WooCommerce login redirects.
 - The default Checkout page uses the Checkout block. Plugins that hook the classic
   checkout form need a page containing the `[woocommerce_checkout]` shortcode.
 - Shipping fields only appear on checkout when a shipping method is available, for
@@ -916,3 +922,22 @@ function seed_store(): void
 | Browser tests see records from an earlier test | Browser tests are not isolated by transactions; give seeded records unique names. |
 | `socket_create_listen()` is unavailable | Enable PHP's `sockets` extension for the PHP that runs Pest. Code-only runs do not need it. |
 | Setup fails on the first run | Run `vendor/bin/wp-pest doctor`; it checks the tools and database your configuration needs. |
+
+## Contributing checks
+
+```sh
+composer install
+composer test
+composer analyse
+composer test:integration
+
+# Browser authentication integration tests (local SQLite sandbox).
+npm ci
+npx playwright install chromium
+WP_PEST_SANDBOX=local composer test:integration:browser
+```
+
+The browser integration suite uses a disposable WordPress sandbox and verifies
+session authentication, user roles, isolated guests, and explicit login-form
+behaviour. Set `WP_PEST_DB_DRIVER=mysql` and the usual `WP_PEST_DB_*` variables to
+run it against a dedicated MySQL or MariaDB database.

@@ -37,7 +37,8 @@
     "test": "./vendor/bin/pest",
     "format": "./vendor/bin/pint",
     "format:test": "./vendor/bin/pint --test",
-    "test:integration": "cd tests/Integration && ../../vendor/bin/pest --test-directory=tests/Integration/tests"
+    "test:integration": "cd tests/Integration && ../../vendor/bin/pest --testsuite=Code --test-directory=tests/Integration/tests",
+    "test:integration:browser": "cd tests/Integration && ../../vendor/bin/pest --testsuite=Browser --test-directory=tests/Integration/tests"
   },
   "extra": {
     "pest": {

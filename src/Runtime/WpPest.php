@@ -6,6 +6,7 @@ namespace CrossPeak\WpPest\Runtime;
 
 use Closure;
 use CrossPeak\WpPest\Browser\BrowserLogin;
+use CrossPeak\WpPest\Browser\BrowserSession;
 use CrossPeak\WpPest\Browser\WpPage;
 use CrossPeak\WpPest\Config\Config;
 use CrossPeak\WpPest\Config\ConfigLoader;
@@ -74,18 +75,16 @@ final class WpPest
      * Act as an existing user, in whichever context the calling test runs.
      *
      * Code tests set the current user in this process and return the user ID.
-     * Browser tests log in through wp-login.php and return the page. Accepts a
-     * user ID, login, WP_User, or the array returned by wpCreateUser(); browser
-     * logins use that array's password, otherwise "password".
+     * Browser tests create a WordPress session and return the home page in a
+     * fresh browser context. Accepts a user ID, login, WP_User, or the array
+     * returned by wpCreateUser(); no password is required.
      *
      * @param  int|string|object|array{id?: int, login?: string, password?: string}  $user
      */
     public function actingAs(int|string|object|array $user): int|WpPage
     {
         if ($this->executionContext() === 'browser') {
-            $password = is_array($user) && isset($user['password']) ? $user['password'] : 'password';
-
-            return BrowserLogin::as($this, $this->sandboxLogin($user), $password);
+            return BrowserSession::as($this, $this->sandboxLogin($user));
         }
 
         if (! function_exists('get_user_by') || ! function_exists('wp_set_current_user')) {
@@ -130,13 +129,20 @@ final class WpPest
      * Act as an administrator (see actingAs()).
      *
      * Code tests reuse the seeded "admin" account when it still has the
-     * administrator role and otherwise create one. Browser tests log in as the
-     * seeded admin / password account and check that the dashboard loaded.
+     * administrator role and otherwise create one. Browser tests authenticate
+     * with session cookies and check that the dashboard loaded.
      */
     public function actingAsAdmin(): int|WpPage
     {
         if ($this->executionContext() === 'browser') {
-            return BrowserLogin::as($this, 'admin', 'password')
+            $login = (new SandboxEvaluator($this->wpCli(...)))->evaluate(
+                '$user = get_user_by("login", "admin"); return $user && in_array("administrator", $user->roles, true) ? $user->user_login : null;',
+            );
+            if (! is_string($login)) {
+                $login = \CrossPeak\WpPest\wpCreateUser('administrator')['login'];
+            }
+
+            return BrowserSession::as($this, $login, '/wp-admin/')
                 ->assertPathBeginsWith('/wp-admin')
                 ->assertSee('Dashboard');
         }
@@ -168,6 +174,16 @@ final class WpPest
         wp_set_current_user(0);
 
         return 0;
+    }
+
+    /** Submit the WordPress login form with credentials in a browser test. */
+    public function loginAs(string $login, string $password = 'password'): WpPage
+    {
+        if ($this->executionContext() !== 'browser') {
+            throw new \LogicException('loginAs() requires a browser test. Use actingAs() in Code tests.');
+        }
+
+        return BrowserLogin::as($this, $login, $password);
     }
 
     /** @param  int|string|object|array{id?: int, login?: string}  $user */

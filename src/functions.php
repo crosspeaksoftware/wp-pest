@@ -53,8 +53,9 @@ function wpEvalFile(string $path, array $arguments = []): mixed
 /**
  * Create a user in the active browser sandbox and return its credentials.
  *
- * The password defaults to "password". Pass the result to actingAs() to log in
- * as the user. Additional wp_insert_user() fields and user meta (under "meta")
+ * The password defaults to "password". Pass the result to actingAs() to create
+ * an authenticated session, or its credentials to loginAs() for a form login.
+ * Additional wp_insert_user() fields and user meta (under "meta")
  * may be supplied.
  *
  * @param  array<string, mixed>  $data
@@ -98,7 +99,7 @@ function factory(): Factory
 
 /**
  * Act as an administrator: the current user in a code test, a dashboard login
- * (admin / password) in a browser test.
+ * with a WordPress session in a browser test.
  */
 function actingAsAdmin(): int|WpPage
 {
@@ -151,13 +152,19 @@ function captureAjax(callable $callback): AjaxResponse
 
 /**
  * Act as an existing user. Code tests set the current user and return its ID;
- * browser tests log in through wp-login.php and return the page.
+ * browser tests create a WordPress session and return the home page.
  *
  * @param  int|string|object|array{id?: int, login?: string, password?: string}  $user  ID, login, WP_User, or a wpCreateUser() result.
  */
 function actingAs(int|string|object|array $user): int|WpPage
 {
     return wp_pest()->actingAs($user);
+}
+
+/** Submit wp-login.php with credentials when testing the login form itself. */
+function loginAs(string $login, string $password = 'password'): WpPage
+{
+    return wp_pest()->loginAs($login, $password);
 }
 
 /** Create a user with an installed role and act as it (see actingAs()). */
